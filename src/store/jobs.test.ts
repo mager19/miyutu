@@ -12,6 +12,7 @@ import {
   nextPending,
   resetInterrupted,
   retryJob,
+  setJobFilePath,
   setProgress,
 } from "./jobs.ts";
 
@@ -128,6 +129,18 @@ test("resetInterrupted moves downloading jobs back to pending and returns the co
   assert.equal(getJob(db, b.job.id)?.status, "pending");
   assert.equal(getJob(db, c.job.id)?.status, "done");
   assert.equal(resetInterrupted(db, NOW), 0);
+});
+
+test("setJobFilePath updates file_path and updated_at", () => {
+  const db = freshDb();
+  const { job } = enqueue(db, { videoId: "v1", url: "u", source: "panel" }, NOW);
+  markDone(db, job.id, "/Lib/Ch/video.mp4", NOW);
+  const later = new Date("2026-11-23T05:00:00Z");
+  setJobFilePath(db, job.id, "/Lib/Guardados/Ch/video.mp4", later);
+  const moved = getJob(db, job.id);
+  assert.equal(moved?.filePath, "/Lib/Guardados/Ch/video.mp4");
+  assert.equal(moved?.updatedAt, later.toISOString());
+  assert.equal(moved?.status, "done");
 });
 
 test("listJobs puts pending and downloading first, then done and failed by most recent update", () => {
