@@ -10,6 +10,14 @@ import {
   parseProgressLine,
 } from "./ytdlp.ts";
 
+test("buildYtDlpArgs enables the remote JS challenge solver (needed for SABR-only accounts)", () => {
+  const a = buildYtDlpArgs({ url: "https://youtu.be/x" }, { libraryRoot: "/Lib", maxHeight: 1080, cookiesBrowser: "brave" });
+  const i = a.indexOf("--remote-components");
+  assert.ok(i >= 0, "missing --remote-components");
+  assert.equal(a[i + 1], "ejs:github");
+  assert.equal(a.at(-1), "https://youtu.be/x");
+});
+
 test("buildYtDlpArgs", () => {
   const a = buildYtDlpArgs(
     { url: "https://youtu.be/x" },

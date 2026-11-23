@@ -21,6 +21,10 @@ export function buildYtDlpArgs(
   return [
     "--newline",
     "--no-playlist",
+    // Let yt-dlp fetch its JS challenge solver (run with deno). Without it,
+    // accounts in YouTube's SABR-only experiment get "Only images are available".
+    "--remote-components",
+    "ejs:github",
     "--progress-template",
     "download:MIYUTU_PROGRESS %(progress._percent_str)s",
     "-f",
