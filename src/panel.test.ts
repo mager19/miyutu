@@ -244,6 +244,101 @@ describe("panel", () => {
     assert.match(jobRow[0], /loadQueue\(\)/);
     assert.match(js, /clearInterval\(/);
   });
+
+  test("nav links to #saved between Descargas and Canales, with a saved section", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    const html = r.body;
+    assert.match(html, /<a href="#saved" data-view="saved">Guardados<\/a>/);
+    assert.match(html, /<section id="view-saved" class="view" hidden>/);
+    const nav = html.match(/<nav class="tabs"[\s\S]*?<\/nav>/);
+    assert.ok(nav, "tabs nav found");
+    assert.ok(nav[0].indexOf('href="#queue"') < nav[0].indexOf('href="#saved"'), "Guardados after Descargas");
+    assert.ok(nav[0].indexOf('href="#saved"') < nav[0].indexOf('href="#channels"'), "Guardados before Canales");
+  });
+
+  test("saved view has tag filter, search, grid, empty state and the shared Guardar form", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    const html = r.body;
+    for (const id of ["saved-tag-filter", "saved-search", "saved-grid", "saved-empty", "saved-message",
+      "saved-form-panel", "saved-form", "saved-form-title", "saved-form-video", "saved-form-message",
+      "saved-tags", "saved-comment", "saved-tag-options", "saved-cancel", "queue-form-slot", "saved-form-slot"]) {
+      assert.match(html, new RegExp(`id="${id}"`), `#${id} present`);
+    }
+    assert.match(html, /<option value="">Todas las etiquetas<\/option>/);
+    assert.match(html, /placeholder="Buscar en título y comentario"/);
+    assert.match(html, /Aún no hay videos guardados\./);
+    assert.match(html, /<textarea[^>]*id="saved-comment"/);
+    assert.match(html, /<input[^>]*id="saved-tags"[^>]*list="saved-tag-options"|<input[^>]*list="saved-tag-options"[^>]*id="saved-tags"/);
+    // Guardar (primary) and Cancelar actions live in the shared form.
+    const form = html.match(/<form id="saved-form"[\s\S]*?<\/form>/);
+    assert.ok(form, "saved form found");
+    assert.match(form[0], /type="submit"[^>]*>Guardar<\/button>/);
+    assert.match(form[0], /id="saved-cancel"[^>]*>Cancelar<\/button>/);
+    // The form starts inside Descargas, next to the job list it saves from.
+    const queue = html.match(/<section id="view-queue"[\s\S]*?<\/section>/);
+    assert.ok(queue, "queue section found");
+    assert.match(queue[0], /id="saved-form-panel"/);
+  });
+
+  test("app.js registers the saved view, its loader and its message line", () => {
+    const js = appJs();
+    assert.match(js, /const VIEWS = \["videos", "queue", "saved", "channels", "settings"\];/);
+    assert.match(js, /if \(name === "saved"\) loadSaved\(\)/);
+    assert.match(js, /saved: \(\) => loadSaved\(\)/);
+  });
+
+  test("translateError maps the saved-route errors to Spanish", () => {
+    const js = appJs();
+    const table = js.match(/const SERVER_MESSAGES = \[[\s\S]*?\n\];/);
+    const fn = js.match(/function translateError[\s\S]*?\n}/);
+    assert.ok(table && fn, "translateError found");
+    const translateError = new Function(`${table[0]}\n${fn[0]}\nreturn translateError;`)() as (m: string) => string;
+    assert.equal(translateError("file not found"), "El archivo ya no existe");
+    assert.equal(translateError("already saved"), "Este video ya está guardado");
+    assert.equal(translateError("target exists"), "Ya existe un archivo con ese nombre en Guardados");
+    assert.equal(translateError("original path occupied"), "Ya existe un archivo en la carpeta original");
+  });
+
+  test("done jobs show Guardar or a Guardado badge in Descargas", () => {
+    const js = appJs();
+    const row = js.match(/function jobRow[\s\S]*?\n}/);
+    assert.ok(row, "jobRow found");
+    assert.match(row[0], /job\.status === "done"/);
+    assert.match(row[0], /job\.savedId/);
+    assert.match(row[0], /"Guardar"/);
+    assert.match(row[0], /"Guardado"/);
+    assert.match(row[0], /setAttribute\("href", "#saved"\)/);
+  });
+
+  test("saved cards edit and unsave inline, like channels", () => {
+    const js = appJs();
+    const card = js.match(/function savedCard[\s\S]*?\n}/);
+    assert.ok(card, "savedCard found");
+    assert.match(card[0], /"Editar"/);
+    assert.match(card[0], /"Quitar de guardados"/);
+    assert.match(card[0], /setTimeout\(disarm, 4000\)/);
+    assert.match(card[0], /timeAgo\(item\.savedAt\)/);
+    // Thumbnails go through thumbNode; the raw video id never becomes an img.
+    assert.match(card[0], /thumbNode\(ytThumbUrl\(item\.videoId\)\)/);
+    // Missing files are reported on the card and via the error table.
+    assert.match(js, /"El archivo ya no existe"/);
+    assert.doesNotMatch(js, /\bconfirm\(/);
+  });
+
+  test("the Guardar form saves with POST, edits with PATCH and unsaves with DELETE", () => {
+    const js = appJs();
+    assert.match(js, /postJson\("\/api\/saved", \{ jobId:/);
+    assert.match(js, /`\/api\/saved\/\$\{[^}]+\}`/);
+    assert.match(js, /method: "PATCH"/);
+    assert.match(js, /method: "DELETE"/);
+    // Tag suggestions and the tag filter both come from /api/tags.
+    assert.match(js, /api\("\/api\/tags"\)/);
+    // Both list filters flow into the /api/saved query.
+    assert.match(js, /params\.set\("tag"/);
+    assert.match(js, /params\.set\("q"/);
+  });
 });
 
 test("settings form has the 'mark as watched on YouTube' switch wired to markWatched", () => {
