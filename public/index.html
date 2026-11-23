@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>miYutu</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="brand">miYutu</h1>
+    <nav class="tabs" id="tabs">
+      <a href="#videos" data-view="videos">Videos</a>
+      <a href="#queue" data-view="queue">Queue</a>
+      <a href="#channels" data-view="channels">Channels</a>
+      <a href="#settings" data-view="settings">Settings</a>
+    </nav>
+  </header>
+
+  <main>
+    <section id="view-videos" class="view" hidden>
+      <div class="filters">
+        <label>Channel
+          <select id="filter-channel"><option value="">All channels</option></select>
+        </label>
+        <label>Period
+          <select id="filter-days">
+            <option value="1">24 h</option>
+            <option value="7" selected>7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+          </select>
+        </label>
+        <label>Sort
+          <select id="filter-sort">
+            <option value="newest" selected>Newest</option>
+            <option value="ratio">Most featured</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="filter-featured"> Featured only</label>
+        <label class="check"><input type="checkbox" id="filter-hide-downloaded"> Hide downloaded</label>
+        <label class="check"><input type="checkbox" id="filter-shorts"> Show Shorts</label>
+      </div>
+
+      <div class="row">
+        <form id="add-video-form" class="inline-form">
+          <input type="text" id="add-video-url" placeholder="Paste a YouTube URL" autocomplete="off" required>
+          <button type="submit">Add</button>
+        </form>
+        <button type="button" id="refresh-btn">Refresh</button>
+      </div>
+
+      <p id="videos-message" class="message" hidden></p>
+      <div id="video-list" class="video-list"></div>
+      <p id="videos-empty" class="empty" hidden>No videos in this period.</p>
+    </section>
+
+    <section id="view-queue" class="view" hidden>
+      <div id="queue-banner" class="banner" hidden></div>
+      <div id="job-list" class="job-list"></div>
+      <p id="queue-empty" class="empty" hidden>The queue is empty.</p>
+    </section>
+
+    <section id="view-channels" class="view" hidden>
+      <form id="add-channel-form" class="inline-form">
+        <input type="text" id="add-channel-url" placeholder="YouTube channel URL" autocomplete="off" required>
+        <button type="submit">Add</button>
+      </form>
+
+      <form id="import-form" class="inline-form">
+        <label class="file-label">
+          <input type="file" id="takeout-file" accept=".csv,text/csv">
+          <span id="takeout-file-name">Takeout CSV</span>
+        </label>
+        <button type="submit" id="import-btn" disabled>Import</button>
+      </form>
+
+      <p id="channels-message" class="message" hidden></p>
+      <div id="channel-list" class="channel-list"></div>
+      <p id="channels-empty" class="empty" hidden>No channels yet.</p>
+    </section>
+
+    <section id="view-settings" class="view" hidden>
+      <form id="settings-form" class="settings-form">
+        <label>Library root
+          <input type="text" id="set-library-root" placeholder="/Users/you/Movies/Plex Shows">
+        </label>
+        <label>Poll interval (minutes)
+          <input type="number" id="set-poll-minutes" min="5" step="1">
+        </label>
+        <label>Featured threshold (× usual views)
+          <input type="number" id="set-threshold" min="1" step="0.1">
+        </label>
+        <label>Inbox playlist URL
+          <input type="text" id="set-inbox-url" placeholder="optional">
+        </label>
+        <label>Max height
+          <select id="set-max-height">
+            <option value="480">480</option>
+            <option value="720">720</option>
+            <option value="1080">1080</option>
+            <option value="1440">1440</option>
+            <option value="2160">2160</option>
+          </select>
+        </label>
+        <label>Cookies browser
+          <select id="set-cookies-browser">
+            <option value="chrome">chrome</option>
+            <option value="safari">safari</option>
+            <option value="firefox">firefox</option>
+            <option value="brave">brave</option>
+            <option value="edge">edge</option>
+            <option value="chromium">chromium</option>
+          </select>
+        </label>
+        <div class="row">
+          <button type="submit">Save</button>
+        </div>
+      </form>
+      <p id="settings-message" class="message" hidden></p>
+    </section>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
