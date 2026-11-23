@@ -392,6 +392,17 @@ describe("panel", () => {
     assert.match(js, /watchVideo\.addEventListener\("error"/);
   });
 
+  test("Volver returns to the last in-app view instead of browser history", () => {
+    const js = appJs();
+    assert.doesNotMatch(js, /history\.back\(\)/);
+    assert.match(js, /if \(previous && !previous\.startsWith\("#watch\/"\)\) lastAppHash = previous;/);
+    assert.match(js, /location\.hash = lastAppHash;/);
+  });
+
+  test("a failing continue-watching request does not break the Videos view", () => {
+    assert.match(appJs(), /api\("\/api\/continue-watching"\)\.catch\(\(\) => \(\{ items: \[\] \}\)\)/);
+  });
+
   test("Ver buttons open the watch view from Descargas, Guardados and Videos", () => {
     const js = appJs();
     const link = js.match(/function watchLink[\s\S]*?\n}/);

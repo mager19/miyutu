@@ -543,10 +543,11 @@ async function loadVideos() {
     if (filterHideDownloaded.checked) params.set("hideDownloaded", "true");
     if (filterShorts.checked) params.set("includeShorts", "true");
 
+    // "Continuar viendo" is optional: if it fails, the rest of the view still loads.
     const [videos, jobs, continueWatching] = await Promise.all([
       api(`/api/videos?${params}`),
       api("/api/jobs"),
-      api("/api/continue-watching"),
+      api("/api/continue-watching").catch(() => ({ items: [] })),
     ]);
     const jobByVideo = new Map(jobs.map((job) => [job.videoId, job]));
     const videosById = new Map(videos.map((video) => [video.id, video]));
@@ -998,11 +999,15 @@ let watchResumeAt = 0; // position to seek to once the metadata is known
 let watchSaveTimer = null;
 
 watchBack.setAttribute("aria-label", "Volver a la vista anterior");
+// Remember the last non-watch view so "Volver" never leaves the app, even
+// when the tab has history from other sites.
+let lastAppHash = "#videos";
+window.addEventListener("hashchange", (event) => {
+  const previous = new URL(event.oldURL).hash;
+  if (previous && !previous.startsWith("#watch/")) lastAppHash = previous;
+});
 watchBack.addEventListener("click", () => {
-  // The watch view is always entered from somewhere; when there is no history
-  // at all (direct load), the Videos view is the next best home.
-  if (history.length > 1) history.back();
-  else location.hash = "#videos";
+  location.hash = lastAppHash;
 });
 
 // One "Ver" button per card: it opens the built-in player for that job.
