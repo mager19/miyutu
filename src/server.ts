@@ -1,0 +1,423 @@
+import { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify from "fastify";
+import fastifyStatic from "@fastify/static";
+import { XMLParser } from "fast-xml-parser";
+import type { DatabaseSync } from "node:sqlite";
+import type { FetchText } from "./youtube/feed.ts";
+import { channelFeedUrl, HttpError } from "./youtube/feed.ts";
+import { parseChannelPage } from "./youtube/channel-page.ts";
+import { fetchOEmbed } from "./youtube/oembed.ts";
+import { parseChannelRef, parseVideoId } from "./youtube/urls.ts";
+import { parseTakeoutCsv } from "./youtube/takeout.ts";
+import { addChannel, listChannels, removeChannel, setChannelActive } from "./store/channels.ts";
+import { enqueue, getJob, listJobs, retryJob, type JobSource } from "./store/jobs.ts";
+import { listRecentVideos, type RecentVideosFilter, type VideoRow } from "./store/videos.ts";
+import { getSettings, SettingsError, updateSettings, type Settings } from "./settings.ts";
+import { withFeatured } from "./featured.ts";
+
+export type ServerDeps = {
+  db: DatabaseSync;
+  fetchText: FetchText;
+  poller: { refreshNow(): Promise<unknown> };
+  worker: { status(): { paused: string | null; current: number | null }; kick(): void };
+  now: () => Date;
+  publicDir: string;
+};
+
+const ALLOWED_DAYS = [1, 7, 30, 90] as const;
+const PEER_DAYS = 60;
+const ALLOWED_SETTINGS_KEYS: (keyof Settings)[] = [
+  "libraryRoot",
+  "pollIntervalMinutes",
+  "featuredThreshold",
+  "inboxPlaylistUrl",
+  "maxHeight",
+  "cookiesBrowser",
+];
+const JOB_SOURCES = new Set<JobSource>(["panel", "url", "extension"]);
+
+function isLoopback(address: string | undefined): boolean {
+  if (!address) return false;
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
+function setCors(reply: FastifyReply, request: FastifyRequest): void {
+  const origin = request.headers.origin;
+  if (typeof origin === "string" && origin.startsWith("chrome-extension://")) {
+    reply.header("access-control-allow-origin", origin);
+  }
+}
+
+function badRequest(reply: FastifyReply, message: string): FastifyReply {
+  return reply.status(400).send({ error: message });
+}
+
+function clientIp(request: FastifyRequest): string | undefined {
+  return request.socket.remoteAddress;
+}
+
+function parseBoolean(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    return value === "true" || value === "1";
+  }
+  return false;
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+type VideosQuery = {
+  channelId?: string;
+  days: number;
+  featuredOnly: boolean;
+  hideDownloaded: boolean;
+  includeShorts: boolean;
+  sort: "newest" | "ratio";
+};
+
+function parseVideosQuery(query: Record<string, unknown>): VideosQuery {
+  const rawDays = typeof query.days === "string" ? Number.parseInt(query.days, 10) : Number(query.days);
+  const days = ALLOWED_DAYS.includes(rawDays as (typeof ALLOWED_DAYS)[number]) ? rawDays : 7;
+  const sort = query.sort === "ratio" ? "ratio" : "newest";
+  return {
+    channelId: typeof query.channelId === "string" && query.channelId !== "" ? query.channelId : undefined,
+    days,
+    featuredOnly: parseBoolean(query.featuredOnly),
+    hideDownloaded: parseBoolean(query.hideDownloaded),
+    includeShorts: parseBoolean(query.includeShorts),
+    sort,
+  };
+}
+
+function asObject(body: unknown): Record<string, unknown> | null {
+  if (body && typeof body === "object" && !Array.isArray(body)) return body as Record<string, unknown>;
+  return null;
+}
+
+export function buildServer(deps: ServerDeps): FastifyInstance {
+  const { db, fetchText, poller, worker, now, publicDir } = deps;
+
+  const app = Fastify({ logger: false });
+
+  app.addContentTypeParser("text/csv", { parseAs: "string" }, (_request, body, done) => {
+    done(null, body);
+  });
+  app.addContentTypeParser("text/plain", { parseAs: "string" }, (_request, body, done) => {
+    done(null, body);
+  });
+
+  app.addHook("onSend", async (_request, reply, payload) => {
+    setCors(reply, _request);
+    return payload;
+  });
+
+  app.register(fastifyStatic, {
+    root: publicDir,
+    prefix: "/",
+    wildcard: true,
+  });
+
+  app.get("/api/videos", async (request, reply) => {
+    const q = parseVideosQuery(request.query as Record<string, unknown>);
+    const settings = getSettings(db);
+
+    const filter: RecentVideosFilter = {
+      channelId: q.channelId,
+      sinceDays: q.days,
+      includeShorts: q.includeShorts,
+    };
+    const rows = listRecentVideos(db, filter, now());
+
+    const peerFilter: RecentVideosFilter = {
+      sinceDays: PEER_DAYS,
+      includeShorts: true,
+    };
+    const allChannelRows = listRecentVideos(db, peerFilter, now());
+
+    let scored = withFeatured(rows, allChannelRows, settings.featuredThreshold, now());
+
+    if (q.featuredOnly) {
+      scored = scored.filter((r) => r.featured);
+    }
+    if (q.hideDownloaded) {
+      scored = scored.filter((r) => r.jobStatus !== "done");
+    }
+
+    if (q.sort === "ratio") {
+      scored.sort((a, b) => (b.ratio ?? -Infinity) - (a.ratio ?? -Infinity));
+    }
+
+    return reply.send(scored);
+  });
+
+  app.post("/api/jobs", async (request, reply) => {
+    const body = asObject(request.body);
+    if (!body || typeof body.url !== "string") {
+      return badRequest(reply, "url is required");
+    }
+
+    const rawSource = body.source ?? "url";
+    if (typeof rawSource !== "string" || !JOB_SOURCES.has(rawSource as JobSource)) {
+      return badRequest(reply, "source must be one of panel, url, extension");
+    }
+    const source = rawSource as JobSource;
+
+    const videoId = parseVideoId(body.url);
+    if (videoId === null) {
+      return badRequest(reply, "Not a YouTube video URL");
+    }
+
+    let title: string | null = null;
+    let channelTitle: string | null = null;
+
+    const existingVideo = listRecentVideos(
+      db,
+      { sinceDays: 3650, includeShorts: true },
+      now(),
+    ).find((v) => v.id === videoId);
+
+    if (existingVideo) {
+      title = existingVideo.title;
+      channelTitle = existingVideo.channelTitle;
+    } else {
+      const meta = await fetchOEmbed(fetchText, body.url);
+      if (meta) {
+        title = meta.title;
+        channelTitle = meta.authorName;
+      }
+    }
+
+    const result = enqueue(
+      db,
+      { videoId, url: body.url, title, channelTitle, source },
+      now(),
+    );
+    worker.kick();
+
+    const statusCode = result.created ? 201 : 200;
+    return reply.status(statusCode).send(result.job);
+  });
+
+  app.get("/api/jobs", async (_request, reply) => {
+    return reply.send(listJobs(db));
+  });
+
+  app.post("/api/jobs/:id/retry", async (request, reply) => {
+    const id = Number.parseInt((request.params as { id: string }).id, 10);
+    if (!Number.isFinite(id)) {
+      return badRequest(reply, "invalid job id");
+    }
+
+    try {
+      const job = retryJob(db, id, now());
+      worker.kick();
+      return reply.send(job);
+    } catch (err) {
+      const message = errorMessage(err);
+      if (message.includes("not found")) {
+        return reply.status(404).send({ error: message });
+      }
+      if (message.includes("only failed jobs")) {
+        return reply.status(400).send({ error: message });
+      }
+      throw err;
+    }
+  });
+
+  app.get("/api/channels", async (_request, reply) => {
+    return reply.send(listChannels(db));
+  });
+
+  app.post("/api/channels", async (request, reply) => {
+    const body = asObject(request.body);
+    if (!body || typeof body.url !== "string") {
+      return badRequest(reply, "url is required");
+    }
+
+    const ref = parseChannelRef(body.url);
+    if (ref === null) {
+      return badRequest(reply, "Not a YouTube channel URL");
+    }
+
+    let info: { channelId: string; title: string; thumbnailUrl: string | null } | null = null;
+
+    try {
+      if (ref.kind === "page") {
+        const html = await fetchText(ref.url);
+        const page = parseChannelPage(html);
+        info = { channelId: page.channelId, title: page.title, thumbnailUrl: page.thumbnailUrl };
+      } else if (ref.kind === "video") {
+        const meta = await fetchOEmbed(fetchText, ref.url);
+        if (!meta) {
+          return badRequest(reply, "Not a YouTube channel URL");
+        }
+        const html = await fetchText(meta.authorUrl);
+        const page = parseChannelPage(html);
+        info = { channelId: page.channelId, title: page.title, thumbnailUrl: page.thumbnailUrl };
+      } else {
+        let title: string | null = null;
+        try {
+          const xml = await fetchText(channelFeedUrl(ref.channelId));
+          const parsed = new XMLParser({
+            ignoreAttributes: false,
+            parseTagValue: false,
+            htmlEntities: true,
+          }).parse(xml) as Record<string, unknown>;
+          const feed = parsed?.feed;
+          if (feed && typeof feed === "object") {
+            const feedTitle = (feed as Record<string, unknown>).title;
+            if (typeof feedTitle === "string") title = feedTitle;
+          }
+        } catch {
+          // fall through to page fetch for title
+        }
+
+        let thumbnailUrl: string | null = null;
+        try {
+          const pageUrl = `https://www.youtube.com/channel/${ref.channelId}`;
+          const html = await fetchText(pageUrl);
+          const page = parseChannelPage(html);
+          title = title ?? page.title;
+          thumbnailUrl = page.thumbnailUrl;
+        } catch {
+          // thumbnail is best-effort
+        }
+
+        info = {
+          channelId: ref.channelId,
+          title: title || ref.channelId,
+          thumbnailUrl,
+        };
+      }
+    } catch (err) {
+      const message = errorMessage(err);
+      if (err instanceof HttpError || err instanceof Error) {
+        return badRequest(reply, message || "Not a YouTube channel URL");
+      }
+      return badRequest(reply, "Not a YouTube channel URL");
+    }
+
+    if (!info || info.title === "") {
+      return badRequest(reply, "Not a YouTube channel URL");
+    }
+
+    const result = addChannel(
+      db,
+      {
+        id: info.channelId,
+        title: info.title,
+        url: `https://www.youtube.com/channel/${info.channelId}`,
+        thumbnailUrl: info.thumbnailUrl,
+      },
+      now(),
+    );
+
+    poller.refreshNow().catch((err: unknown) => {
+      // Intentionally ignore: refresh is a background best-effort call.
+      void err;
+    });
+
+    return reply.status(201).send(result.channel);
+  });
+
+  app.post("/api/channels/import", async (request, reply) => {
+    const csv = typeof request.body === "string" ? request.body : "";
+    const rows = parseTakeoutCsv(csv);
+    let added = 0;
+    let skipped = 0;
+    for (const row of rows) {
+      const result = addChannel(
+        db,
+        {
+          id: row.channelId,
+          title: row.title,
+          url: row.url,
+          thumbnailUrl: null,
+        },
+        now(),
+      );
+      if (result.created) added++;
+      else skipped++;
+    }
+    return reply.send({ added, skipped });
+  });
+
+  app.patch("/api/channels/:id", async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    const body = asObject(request.body);
+    if (!body || typeof body.active !== "boolean") {
+      return badRequest(reply, "active boolean is required");
+    }
+    setChannelActive(db, id, body.active);
+    return reply.send({ id, active: body.active });
+  });
+
+  app.delete("/api/channels/:id", async (request, reply) => {
+    const id = (request.params as { id: string }).id;
+    removeChannel(db, id);
+    return reply.status(204).send();
+  });
+
+  app.get("/api/settings", async (_request, reply) => {
+    return reply.send(getSettings(db));
+  });
+
+  app.put("/api/settings", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "Settings can only be changed from this Mac" });
+    }
+
+    const body = asObject(request.body);
+    if (!body) {
+      return badRequest(reply, "settings object is required");
+    }
+
+    const keys = Object.keys(body);
+    const unknown = keys.filter((k) => !ALLOWED_SETTINGS_KEYS.includes(k as keyof Settings));
+    if (unknown.length > 0) {
+      return badRequest(reply, `unknown setting keys: ${unknown.join(", ")}`);
+    }
+
+    try {
+      const settings = updateSettings(db, body as Partial<Settings>);
+      return reply.send(settings);
+    } catch (err) {
+      if (err instanceof SettingsError) {
+        return badRequest(reply, err.message);
+      }
+      throw err;
+    }
+  });
+
+  app.post("/api/refresh", async (_request, reply) => {
+    try {
+      const result = await poller.refreshNow();
+      return reply.send(result);
+    } catch (err) {
+      return reply.status(500).send({ error: errorMessage(err) });
+    }
+  });
+
+  app.get("/api/status", async (_request, reply) => {
+    const status = worker.status();
+    const pendingCount = listJobs(db).filter((j) => j.status === "pending").length;
+    return reply.send({
+      downloadsPaused: status.paused,
+      currentJobId: status.current,
+      pendingCount,
+    });
+  });
+
+  app.options("/api/jobs", async (request, reply) => {
+    setCors(reply, request);
+    reply.header("access-control-allow-methods", "GET, POST, OPTIONS");
+    reply.header("access-control-allow-headers", "Content-Type");
+    return reply.status(204).send();
+  });
+
+  return app;
+}
