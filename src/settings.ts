@@ -21,7 +21,8 @@ export const DEFAULT_SETTINGS: Settings = {
 
 export const MAX_HEIGHTS = [480, 720, 1080, 1440, 2160] as const;
 
-export const COOKIE_BROWSERS = ["chrome", "safari", "firefox", "brave", "edge", "chromium"] as const;
+// "none" disables browser cookies entirely (public videos only).
+export const COOKIE_BROWSERS = ["chrome", "safari", "firefox", "brave", "edge", "chromium", "none"] as const;
 
 export class SettingsError extends Error {
   constructor(message: string) {

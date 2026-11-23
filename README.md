@@ -40,7 +40,7 @@ Settings changes are accepted only from the Mac (loopback). From other devices t
 
 ### macOS Keychain prompt
 
-The first download reads cookies from your browser (default: Chrome). macOS will ask whether `node` may access the browser's Keychain item — choose **Always Allow**. If you deny it, downloads fail with a cookies error until you allow access.
+The first download reads cookies from your browser (default: Chrome). macOS will ask whether `node` may access the browser's Keychain item — choose **Always Allow**. If the browser's cookies cannot be read (browser not installed, access denied, Keychain refused), miYutu logs the reason and retries the download once without cookies, so public videos still download; age-restricted or members-only videos then fail with both reasons in the queue. Set the cookies browser to `none` in Settings to never use cookies.
 
 ## Run as a service (LaunchAgent)
 

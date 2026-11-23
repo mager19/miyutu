@@ -30,8 +30,7 @@ export function buildYtDlpArgs(
     "--write-thumbnail",
     "--convert-thumbnails",
     "jpg",
-    "--cookies-from-browser",
-    s.cookiesBrowser,
+    ...(s.cookiesBrowser === "none" ? [] : ["--cookies-from-browser", s.cookiesBrowser]),
     "-P",
     s.libraryRoot,
     "-o",
@@ -40,6 +39,19 @@ export function buildYtDlpArgs(
     "after_move:MIYUTU_FILE %(filepath)s",
     job.url,
   ];
+}
+
+// yt-dlp errors that mean the browser's cookie store could not be read
+// (browser not installed, no profile, macOS privacy denial, keychain refusal).
+const COOKIE_ERROR_PATTERNS = [
+  /could not find \S+ cookies database/i,
+  /Operation not permitted: .*cookies/i,
+  /failed to (?:decrypt|read|load) .*cookie/i,
+  /cannot (?:extract|decrypt) .*cookies/i,
+];
+
+export function isCookieError(stderrTail: string[]): boolean {
+  return stderrTail.some((line) => /^ERROR:/.test(line) && COOKIE_ERROR_PATTERNS.some((re) => re.test(line)));
 }
 
 export function parseProgressLine(line: string): number | null {

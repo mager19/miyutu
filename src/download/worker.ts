@@ -10,7 +10,7 @@ import {
   resetInterrupted,
   setProgress,
 } from "../store/jobs.ts";
-import { buildYtDlpArgs, parseFinalPath, parseProgressLine, type RunYtDlp } from "./ytdlp.ts";
+import { buildYtDlpArgs, isCookieError, parseFinalPath, parseProgressLine, type RunYtDlp } from "./ytdlp.ts";
 
 export type WorkerDeps = {
   db: DatabaseSync;
@@ -130,27 +130,41 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
 
       if (stopped) break;
 
-      let finalPath: string | null = null;
-      let lastProgressAt = 0;
+      const baseArgs = settings as { libraryRoot: string; maxHeight: number; cookiesBrowser: string };
+
+      const attempt = async (cookiesBrowser: string) => {
+        let finalPath: string | null = null;
+        let lastProgressAt = 0;
+        const result = await run(buildYtDlpArgs(job, { ...baseArgs, cookiesBrowser }), (line) => {
+          const progress = parseProgressLine(line);
+          if (progress !== null) {
+            const t = now().getTime();
+            if (t - lastProgressAt >= 1000) {
+              setProgress(db, job.id, progress);
+              lastProgressAt = t;
+            }
+          }
+          const fp = parseFinalPath(line);
+          if (fp !== null) {
+            finalPath = fp;
+          }
+        });
+        return { result, finalPath: finalPath as string | null };
+      };
 
       try {
-        const result = await run(
-          buildYtDlpArgs(job, settings as { libraryRoot: string; maxHeight: number; cookiesBrowser: string }),
-          (line) => {
-            const progress = parseProgressLine(line);
-            if (progress !== null) {
-              const t = now().getTime();
-              if (t - lastProgressAt >= 1000) {
-                setProgress(db, job.id, progress);
-                lastProgressAt = t;
-              }
-            }
-            const fp = parseFinalPath(line);
-            if (fp !== null) {
-              finalPath = fp;
-            }
-          },
-        );
+        let { result, finalPath } = await attempt(baseArgs.cookiesBrowser);
+        let cookieNote = "";
+
+        // Browser cookies unreadable (browser missing, privacy denial, keychain):
+        // retry once without cookies so public videos still download.
+        const failed = !(result.code === 0 && finalPath !== null);
+        if (failed && baseArgs.cookiesBrowser !== "none" && isCookieError(result.stderrTail) && !stopped) {
+          const reason = result.stderrTail.find((l) => /^ERROR:/.test(l)) ?? "cookies unavailable";
+          log(`job ${job.id}: ${baseArgs.cookiesBrowser} cookies unavailable, retrying without cookies (${reason})`);
+          cookieNote = `${reason}\nretried without cookies:\n`;
+          ({ result, finalPath } = await attempt("none"));
+        }
 
         if (result.code === 0 && finalPath !== null) {
           markDone(db, job.id, finalPath, now());
@@ -163,7 +177,7 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
           }
         } else {
           const message = result.stderrTail.join("\n") || `yt-dlp exited with code ${result.code}`;
-          markFailed(db, job.id, message, now());
+          markFailed(db, job.id, cookieNote + message, now());
         }
       } catch (err) {
         markFailed(db, job.id, err instanceof Error ? err.message : String(err), now());
