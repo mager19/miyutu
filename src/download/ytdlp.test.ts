@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import test from "node:test";
+import { PassThrough } from "node:stream";
+import {
+  buildYtDlpArgs,
+  createYtDlpRunner,
+  OUTPUT_TEMPLATE,
+  parseFinalPath,
+  parseProgressLine,
+} from "./ytdlp.ts";
+
+test("buildYtDlpArgs", () => {
+  const a = buildYtDlpArgs(
+    { url: "https://youtu.be/x" },
+    { libraryRoot: "/Lib", maxHeight: 720, cookiesBrowser: "safari" },
+  );
+  assert.equal(a.at(-1), "https://youtu.be/x");
+  assert.deepEqual(
+    a.slice(a.indexOf("--cookies-from-browser"), a.indexOf("--cookies-from-browser") + 2),
+    ["--cookies-from-browser", "safari"],
+  );
+  assert.ok(a.includes("bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]"));
+  assert.deepEqual(a.slice(a.indexOf("-P"), a.indexOf("-P") + 2), ["-P", "/Lib"]);
+  assert.ok(a.includes(OUTPUT_TEMPLATE));
+});
+
+test("parse progress and final path", () => {
+  assert.equal(parseProgressLine("MIYUTU_PROGRESS  42.5%"), 42.5);
+  assert.equal(
+    parseFinalPath("MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [x].mp4"),
+    "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [x].mp4",
+  );
+  assert.equal(parseProgressLine("[youtube] x: Downloading webpage"), null);
+});
+
+function fakeChild() {
+  const child = new EventEmitter() as EventEmitter & {
+    stdout: PassThrough;
+    stderr: PassThrough;
+  };
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  return {
+    child,
+    close(code: number | null, signal: NodeJS.Signals | null) {
+      child.emit("exit", code, signal);
+      child.emit("close", code, signal);
+    },
+  };
+}
+
+test("line buffering preserves a line split across stdout chunks", async () => {
+  const { child, close } = fakeChild();
+  const run = createYtDlpRunner(() => child);
+  const lines: string[] = [];
+
+  const promise = run([], (line) => lines.push(line));
+
+  child.stdout.write("MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - ");
+  child.stdout.write("T [x].mp4\n");
+  child.stdout.end();
+  child.stderr.end();
+  close(0, null);
+
+  const result = await promise;
+  assert.equal(result.code, 0);
+  assert.deepEqual(lines, ["MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [x].mp4"]);
+});
+
+test("signal termination reports a non-zero code and appends signal to stderr tail", async () => {
+  const { child, close } = fakeChild();
+  const run = createYtDlpRunner(() => child);
+
+  const promise = run([], () => {});
+  child.stderr.write("first error\n");
+  child.stderr.end();
+  child.stdout.end();
+  close(null, "SIGTERM");
+
+  const result = await promise;
+  assert.notEqual(result.code, 0);
+  assert.ok(result.stderrTail.some((line) => line.includes("SIGTERM")));
+});

@@ -1,0 +1,147 @@
+import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+
+interface SpawnLike {
+  stdout: Readable;
+  stderr: Readable;
+  on(event: "error", listener: (err: Error) => void): this;
+  on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+  on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+}
+
+export const OUTPUT_TEMPLATE =
+  "%(channel)s/Season %(upload_date>%Y)s/%(channel)s - %(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s";
+
+export function buildYtDlpArgs(
+  job: { url: string },
+  s: { libraryRoot: string; maxHeight: number; cookiesBrowser: string },
+): string[] {
+  const height = s.maxHeight;
+  const format = `bv*[height<=${height}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${height}]+ba/b[height<=${height}]`;
+  return [
+    "--newline",
+    "--no-playlist",
+    "--progress-template",
+    "download:MIYUTU_PROGRESS %(progress._percent_str)s",
+    "-f",
+    format,
+    "--merge-output-format",
+    "mp4",
+    "--write-thumbnail",
+    "--convert-thumbnails",
+    "jpg",
+    "--cookies-from-browser",
+    s.cookiesBrowser,
+    "-P",
+    s.libraryRoot,
+    "-o",
+    OUTPUT_TEMPLATE,
+    "--print",
+    "after_move:MIYUTU_FILE %(filepath)s",
+    job.url,
+  ];
+}
+
+export function parseProgressLine(line: string): number | null {
+  const prefix = "MIYUTU_PROGRESS";
+  if (!line.startsWith(prefix)) return null;
+  const raw = line.slice(prefix.length).trim();
+  const pct = Number(raw.replace("%", ""));
+  return Number.isFinite(pct) ? pct : null;
+}
+
+export function parseFinalPath(line: string): string | null {
+  const prefix = "MIYUTU_FILE ";
+  if (!line.startsWith(prefix)) return null;
+  return line.slice(prefix.length);
+}
+
+export type RunYtDlp = (
+  args: string[],
+  onLine: (line: string) => void,
+) => Promise<{ code: number; stderrTail: string[] }>;
+
+function bufferLines(stream: Readable, onLine: (line: string) => void): Promise<void> {
+  return new Promise((resolve) => {
+    let remainder = "";
+    stream.on("data", (chunk: unknown) => {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      remainder += text;
+      const parts = remainder.split(/\r?\n/);
+      remainder = parts.pop() ?? "";
+      for (const part of parts) {
+        onLine(part);
+      }
+    });
+    stream.on("end", () => {
+      if (remainder.length > 0) {
+        onLine(remainder);
+        remainder = "";
+      }
+      resolve();
+    });
+    stream.on("error", () => {
+      resolve();
+    });
+  });
+}
+
+export function createYtDlpRunner(spawnChild: (cmd: string, args: string[]) => SpawnLike): RunYtDlp {
+  return async (args, onLine) => {
+    const stderrTail: string[] = [];
+    let exitCode = 0;
+    let exitSignal: NodeJS.Signals | null = null;
+    let spawnError: Error | null = null;
+
+    const child = spawnChild("yt-dlp", args);
+
+    const stdoutDone = bufferLines(child.stdout as Readable, (line) => {
+      onLine(line);
+    });
+    const stderrDone = bufferLines(child.stderr as Readable, (line) => {
+      stderrTail.push(line);
+      if (stderrTail.length > 20) stderrTail.shift();
+      onLine(line);
+    });
+
+    child.on("error", (err) => {
+      spawnError = err;
+    });
+    child.on("exit", (code, signal) => {
+      exitCode = code ?? 0;
+      exitSignal = signal ?? null;
+    });
+
+    await new Promise<void>((resolve) => {
+      child.on("close", () => resolve());
+    });
+
+    await stdoutDone;
+    await stderrDone;
+
+    if (spawnError && stderrTail.length === 0) {
+      stderrTail.push(String(spawnError));
+    }
+
+    if (exitCode === 0 && exitSignal !== null) {
+      // Process terminated by a signal after a normal-looking code path should not report 0.
+      exitCode = 1;
+    }
+
+    if (exitCode === null || exitCode === undefined) {
+      exitCode = 0;
+    }
+
+    if (exitSignal !== null) {
+      stderrTail.push(`yt-dlp terminated by signal ${exitSignal}`);
+      if (stderrTail.length > 20) stderrTail.shift();
+      exitCode = exitCode || 1;
+    }
+
+    return { code: exitCode, stderrTail };
+  };
+}
+
+export const spawnYtDlp: RunYtDlp = createYtDlpRunner(
+  (cmd, args) => spawn(cmd, args) as unknown as SpawnLike,
+);
