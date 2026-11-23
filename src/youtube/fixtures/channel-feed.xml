@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">
+  <link rel="self" href="https://www.youtube.com/feeds/videos.xml?channel_id=UCxxxxxxxxxxxxxxxxxxxxxx"/>
+  <id>yt:channel:UCxxxxxxxxxxxxxxxxxxxxxx</id>
+  <title>Walter &amp; Sons Workshop</title>
+  <author>
+    <name>Walter &amp; Sons Workshop</name>
+    <uri>https://www.youtube.com/channel/UCxxxxxxxxxxxxxxxxxxxxxx</uri>
+  </author>
+  <published>2024-03-01T10:00:00+00:00</published>
+  <entry>
+    <id>yt:video:dQw4w9WgXcQ</id>
+    <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+    <yt:channelId>UCxxxxxxxxxxxxxxxxxxxxxx</yt:channelId>
+    <title>Restoring a 1959 hand plane &amp; why they last forever</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"/>
+    <author>
+      <name>Walter &amp; Sons Workshop</name>
+      <uri>https://www.youtube.com/channel/UCxxxxxxxxxxxxxxxxxxxxxx</uri>
+    </author>
+    <published>2026-11-20T10:00:00+00:00</published>
+    <updated>2026-11-20T10:05:00+00:00</updated>
+    <media:group>
+      <media:title>Restoring a 1959 hand plane &amp; why they last forever</media:title>
+      <media:content url="https://www.youtube.com/v/dQw4w9WgXcQ?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+      <media:thumbnail url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" width="480" height="360"/>
+      <media:community>
+        <media:starRating count="1200" average="4.9" min="1" max="5"/>
+        <media:statistics views="123456"/>
+      </media:community>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:abc_Short12</id>
+    <yt:videoId>abc_Short12</yt:videoId>
+    <yt:channelId>UCxxxxxxxxxxxxxxxxxxxxxx</yt:channelId>
+    <title>Plane iron sharpening in 60 seconds</title>
+    <link rel="alternate" href="https://www.youtube.com/shorts/abc_Short12"/>
+    <author>
+      <name>Walter &amp; Sons Workshop</name>
+      <uri>https://www.youtube.com/channel/UCxxxxxxxxxxxxxxxxxxxxxx</uri>
+    </author>
+    <published>2026-11-21T08:30:00+00:00</published>
+    <updated>2026-11-21T08:31:00+00:00</updated>
+    <media:group>
+      <media:title>Plane iron sharpening in 60 seconds</media:title>
+      <media:content url="https://www.youtube.com/v/abc_Short12?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+      <media:thumbnail url="https://i.ytimg.com/vi/abc_Short12/hqdefault.jpg" width="480" height="360"/>
+      <media:community>
+        <media:starRating count="300" average="4.7" min="1" max="5"/>
+        <media:statistics views="4200"/>
+      </media:community>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:live_X98765</id>
+    <yt:videoId>live_X98765</yt:videoId>
+    <yt:channelId>UCxxxxxxxxxxxxxxxxxxxxxx</yt:channelId>
+    <title>Sharpening 101: it&#39;s all about the angle</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=live_X98765"/>
+    <author>
+      <name>Walter &amp; Sons Workshop</name>
+      <uri>https://www.youtube.com/channel/UCxxxxxxxxxxxxxxxxxxxxxx</uri>
+    </author>
+    <published>2026-11-22T15:00:00+00:00</published>
+    <updated>2026-11-22T15:10:00+00:00</updated>
+    <media:group>
+      <media:title>Sharpening 101: it&#39;s all about the angle</media:title>
+      <media:content url="https://www.youtube.com/v/live_X98765?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+      <media:thumbnail url="https://i.ytimg.com/vi/live_X98765/hqdefault.jpg" width="480" height="360"/>
+      <media:community>
+        <media:starRating count="40" average="4.5" min="1" max="5"/>
+      </media:community>
+    </media:group>
+  </entry>
+</feed>
