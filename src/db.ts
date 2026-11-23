@@ -1,0 +1,64 @@
+import { DatabaseSync } from "node:sqlite";
+
+/** Open a SQLite database and make sure the schema exists (idempotent). */
+export function openDb(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA foreign_keys = ON");
+  openDbSchema(db);
+  return db;
+}
+
+/** Create every table and index if missing; safe to call multiple times. */
+export function openDbSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS channels (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      url TEXT NOT NULL,
+      thumbnail_url TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      last_error TEXT,
+      last_polled_at TEXT,
+      added_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS videos (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      published_at TEXT NOT NULL,
+      thumbnail_url TEXT,
+      is_short INTEGER NOT NULL DEFAULT 0,
+      first_seen_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS snapshots (
+      video_id TEXT NOT NULL,
+      views INTEGER NOT NULL,
+      taken_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_snapshots_video_taken ON snapshots(video_id, taken_at);
+
+    CREATE TABLE IF NOT EXISTS jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      video_id TEXT NOT NULL UNIQUE,
+      url TEXT NOT NULL,
+      title TEXT,
+      channel_title TEXT,
+      source TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      progress REAL NOT NULL DEFAULT 0,
+      error TEXT,
+      file_path TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+}
