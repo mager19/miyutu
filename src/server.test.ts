@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, describe, beforeEach } from "node:test";
@@ -64,6 +64,8 @@ function makeFetchText(responses: Record<string, string | Error> = {}) {
 function makeApp(db: DatabaseSync, fetchTextResponses: Record<string, string | Error> = {}) {
   const publicDir = mkdtempSync(join(tmpdir(), "miyutu-server-test-"));
   writeFileSync(join(publicDir, "index.html"), "<html><script src=\"/app.js\"></script></html>");
+  const savedPosterAsset = join(publicDir, "guardados-poster.jpg");
+  writeFileSync(savedPosterAsset, "poster");
 
   let kickCount = 0;
   let workerPaused: string | null = null;
@@ -91,6 +93,7 @@ function makeApp(db: DatabaseSync, fetchTextResponses: Record<string, string | E
     },
     now: () => new Date("2026-11-23T00:00:00Z"),
     publicDir,
+    savedPosterAsset,
   });
 
   return {
@@ -435,5 +438,648 @@ describe("buildServer", () => {
     assert.equal(r.json().downloadsPaused, "library root not set");
     assert.equal(r.json().currentJobId, null);
     assert.equal(r.json().pendingCount, 0);
+  });
+
+  test("POST /api/saved saves a done job and GET /api/jobs shows savedId", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    const settings = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(settings.statusCode, 200);
+
+    const channelDir = join(libraryRoot, "Jay E ｜ RoboNuggets", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "Jay E ｜ RoboNuggets - 2026-11-20 - T [abc].mp4");
+    writeFileSync(originalPath, "video");
+    const originalThumb = join(channelDir, "Jay E ｜ RoboNuggets - 2026-11-20 - T [abc].jpg");
+    writeFileSync(originalThumb, "thumb");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "abc123", url: "https://youtu.be/abc123", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id, tags: ["Recetas", "recetas"], comment: "Great" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(save.statusCode, 201);
+    const saved = save.json().saved;
+    assert.equal(saved.jobId, job.id);
+    assert.deepEqual(saved.tags, ["recetas"]);
+    assert.equal(saved.comment, "Great");
+
+    const targetDir = join(libraryRoot, "Guardados", "Jay E ｜ RoboNuggets");
+    const targetPath = join(targetDir, "Jay E ｜ RoboNuggets - 2026-11-20 - T [abc].mp4");
+    const targetThumb = join(targetDir, "Jay E ｜ RoboNuggets - 2026-11-20 - T [abc].jpg");
+    assert.ok(existsSync(targetPath));
+    assert.ok(existsSync(targetThumb));
+    assert.ok(!existsSync(originalPath));
+    assert.ok(!existsSync(originalThumb));
+
+    const jobs = await harness.app.inject({ method: "GET", url: "/api/jobs" });
+    const item = jobs.json().find((j: { id: number }) => j.id === job.id);
+    assert.equal(item.savedId, saved.id);
+    assert.equal(item.filePath, targetPath);
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/saved" });
+    assert.equal(list.json().saved.length, 1);
+    assert.equal(list.json().saved[0].fileExists, true);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("POST /api/saved twice for the same job returns 409 already saved", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v1", url: "https://youtu.be/v1", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const first = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(first.statusCode, 201);
+
+    const second = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(second.statusCode, 409);
+    assert.equal(second.json().error, "already saved");
+
+    const targetPath = join(libraryRoot, "Guardados", "Channel", "video.mp4");
+    assert.ok(existsSync(targetPath));
+    assert.ok(!existsSync(originalPath));
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("POST /api/saved with missing file returns 404 file not found", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v2", url: "https://youtu.be/v2", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+    rmSync(originalPath, { force: true });
+
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 404);
+    assert.equal(r.json().error, "file not found");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("POST /api/saved from a LAN address returns 403 forbidden", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v3", url: "https://youtu.be/v3", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("PATCH /api/saved normalizes tags and GET /api/tags lists them", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v4", url: "https://youtu.be/v4", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id, tags: ["old"] },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+
+    const patch = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/saved/${savedId}`,
+      payload: { tags: ["  VEGAN  ", "vegan"], comment: "updated" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(patch.statusCode, 200);
+    assert.deepEqual(patch.json().saved.tags, ["vegan"]);
+    assert.equal(patch.json().saved.comment, "updated");
+
+    const tags = await harness.app.inject({ method: "GET", url: "/api/tags" });
+    assert.deepEqual(tags.json().tags, ["vegan"]);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("DELETE /api/saved moves the file back and removes the record", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v5", url: "https://youtu.be/v5", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+    const targetPath = save.json().saved.filePath;
+
+    const del = await harness.app.inject({
+      method: "DELETE",
+      url: `/api/saved/${savedId}`,
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(del.statusCode, 200);
+    assert.equal(del.json().ok, true);
+
+    assert.ok(existsSync(originalPath));
+    assert.ok(!existsSync(targetPath));
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/saved" });
+    assert.equal(list.json().saved.length, 0);
+
+    const jobs = await harness.app.inject({ method: "GET", url: "/api/jobs" });
+    const item = jobs.json().find((j: { id: number }) => j.id === job.id);
+    assert.equal(item.savedId, null);
+    assert.equal(item.filePath, originalPath);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("DELETE /api/saved after the saved file is deleted by hand removes the record", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v6", url: "https://youtu.be/v6", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+    const targetPath = save.json().saved.filePath;
+    rmSync(targetPath, { force: true });
+
+    const del = await harness.app.inject({
+      method: "DELETE",
+      url: `/api/saved/${savedId}`,
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(del.statusCode, 200);
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/saved" });
+    assert.equal(list.json().saved.length, 0);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("DELETE /api/saved when original path is occupied returns 409", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v7", url: "https://youtu.be/v7", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+    const targetPath = save.json().saved.filePath;
+
+    writeFileSync(originalPath, "occupied");
+
+    const del = await harness.app.inject({
+      method: "DELETE",
+      url: `/api/saved/${savedId}`,
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(del.statusCode, 409);
+    assert.equal(del.json().error, "original path occupied");
+    assert.ok(existsSync(targetPath));
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/saved" });
+    assert.equal(list.json().saved.length, 1);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("GET /api/saved reports fileExists false after the saved file is deleted by hand and DELETE removes the record", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v8", url: "https://youtu.be/v8", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+    const targetPath = save.json().saved.filePath;
+    rmSync(targetPath, { force: true });
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/saved" });
+    assert.equal(list.statusCode, 200);
+    assert.equal(list.json().saved.length, 1);
+    assert.equal(list.json().saved[0].fileExists, false);
+
+    const del = await harness.app.inject({
+      method: "DELETE",
+      url: `/api/saved/${savedId}`,
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(del.statusCode, 200);
+    assert.equal(del.json().ok, true);
+
+    const after = await harness.app.inject({ method: "GET", url: "/api/saved" });
+    assert.equal(after.json().saved.length, 0);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("POST /api/saved with invalid jobId returns 400 and does not move the file", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v11", url: "https://youtu.be/v11", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: 0 },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 400);
+    assert.equal(r.json().error, "invalid jobId");
+    assert.ok(existsSync(originalPath));
+    assert.ok(!existsSync(join(libraryRoot, "Guardados", "Channel", "video.mp4")));
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("POST /api/saved with invalid tags returns 400 and does not move the file", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v12", url: "https://youtu.be/v12", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id, tags: ["ok", 123] },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 400);
+    assert.equal(r.json().error, "invalid tags");
+    assert.ok(existsSync(originalPath));
+    assert.ok(!existsSync(join(libraryRoot, "Guardados", "Channel", "video.mp4")));
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("POST /api/saved with invalid comment returns 400 and does not move the file", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v13", url: "https://youtu.be/v13", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id, comment: "x".repeat(5001) },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 400);
+    assert.equal(r.json().error, "invalid comment");
+    assert.ok(existsSync(originalPath));
+    assert.ok(!existsSync(join(libraryRoot, "Guardados", "Channel", "video.mp4")));
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("PATCH /api/saved from a LAN address returns 403", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v9", url: "https://youtu.be/v9", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+
+    const r = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/saved/${savedId}`,
+      payload: { comment: "x" },
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("DELETE /api/saved from a LAN address returns 403", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+
+    await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { libraryRoot },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const originalPath = join(channelDir, "video.mp4");
+    writeFileSync(originalPath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "v10", url: "https://youtu.be/v10", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, originalPath, new Date("2026-11-23T00:00:00Z"));
+
+    const save = await harness.app.inject({
+      method: "POST",
+      url: "/api/saved",
+      payload: { jobId: job.id },
+      remoteAddress: "127.0.0.1",
+    });
+    const savedId = save.json().saved.id;
+
+    const r = await harness.app.inject({
+      method: "DELETE",
+      url: `/api/saved/${savedId}`,
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("PATCH /api/saved with a non-numeric id returns 404", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "PATCH",
+      url: "/api/saved/abc",
+      payload: { comment: "x" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 404);
+    assert.equal(r.json().error, "not found");
+  });
+
+  test("DELETE /api/saved with a non-numeric id returns 404", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "DELETE",
+      url: "/api/saved/abc",
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 404);
+    assert.equal(r.json().error, "not found");
   });
 });
