@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { FetchText } from "../youtube/feed.ts";
 import { parseChannelPage } from "../youtube/channel-page.ts";
 import { fetchOEmbed } from "../youtube/oembed.ts";
+import { SAVED_DIR } from "../library/saved-files.ts";
 
 export type CoverDeps = {
   download: (url: string) => Promise<Buffer>;
@@ -114,6 +115,9 @@ export async function backfillCovers(
   let written = 0;
   for (const entry of await readdir(libraryRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    // Guardados is not a channel: its show poster is the bundled asset placed
+    // by ensureSavedPoster, so it must never get a channel avatar.
+    if (entry.name === SAVED_DIR) continue;
     const channelDir = join(libraryRoot, entry.name);
     if (await exists(join(channelDir, "poster.jpg"))) continue;
     try {
