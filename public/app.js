@@ -5,6 +5,8 @@
 
 const ytWatchUrl = (videoId) => "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId);
 const ytChannelUrl = (channelId) => "https://www.youtube.com/channel/" + encodeURIComponent(channelId);
+// Job rows carry no thumbnail, so it is rebuilt from the video id.
+const ytThumbUrl = (videoId) => "https://i.ytimg.com/vi/" + encodeURIComponent(videoId) + "/mqdefault.jpg";
 
 // API-provided URLs (imported CSVs, feed data) are only trusted over https.
 function safeHttpsUrl(raw) {
@@ -66,6 +68,40 @@ function timeAgo(iso) {
   return `${months} mo ago`;
 }
 
+// Thumbnail <img> only from an https:// URL; otherwise a neutral placeholder.
+function thumbNode(raw, className) {
+  const src = safeHttpsUrl(raw);
+  if (!src) return el("span", className ? `${className} thumb-placeholder` : "thumb-placeholder");
+  const img = document.createElement("img");
+  img.src = src;
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  if (className) img.className = className;
+  return img;
+}
+
+const ICON_NS = "http://www.w3.org/2000/svg";
+
+// Small static trend icon for the featured ratio badge (no API data inside).
+function trendIcon() {
+  const svg = document.createElementNS(ICON_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS(ICON_NS, "path");
+  path.setAttribute("d", "M3 17l6-6 4 4 8-8M15 7h6v6");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "2");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  return svg;
+}
+
 function formatViews(views) {
   if (views >= 1_000_000) return `${(views / 1_000_000).toFixed(1)}M views`;
   if (views >= 1_000) return `${(views / 1_000).toFixed(1)}k views`;
@@ -106,12 +142,20 @@ window.addEventListener("hashchange", () => showView(currentHashView()));
 // ---------------------------------------------------------------- videos
 
 const filterChannel = document.getElementById("filter-channel");
-const filterDays = document.getElementById("filter-days");
-const filterSort = document.getElementById("filter-sort");
+// Period and sort are radio chip groups; read the checked value.
+const filterDays = { get value() { return document.querySelector('input[name="filter-days"]:checked').value; } };
+const filterSort = { get value() { return document.querySelector('input[name="filter-sort"]:checked').value; } };
 const filterFeatured = document.getElementById("filter-featured");
 const filterHideDownloaded = document.getElementById("filter-hide-downloaded");
 const filterShorts = document.getElementById("filter-shorts");
 const videoList = document.getElementById("video-list");
+const featuredList = document.getElementById("featured-list");
+const featuredBlock = document.getElementById("featured-block");
+const featuredCount = document.getElementById("featured-count");
+const latestBlock = document.getElementById("latest-block");
+const latestCount = document.getElementById("latest-count");
+const nowDownloading = document.getElementById("now-downloading");
+const sideQueue = document.getElementById("side-queue");
 const videosMessage = document.getElementById("videos-message");
 const videosEmpty = document.getElementById("videos-empty");
 
@@ -135,7 +179,7 @@ function ratioLabel(ratio) {
 }
 
 function downloadButton(video, job) {
-  const button = el("button");
+  const button = el("button", "btn btn-download");
   const refresh = () => loadVideos().catch(() => {});
   if (!job) {
     button.textContent = "Download";
@@ -154,18 +198,23 @@ function downloadButton(video, job) {
   switch (job.status) {
     case "pending":
       button.textContent = "Queued";
+      button.classList.add("is-queued");
       button.disabled = true;
       break;
     case "downloading":
       button.textContent = `Downloading ${Math.round(job.progress)}%`;
+      button.classList.add("is-downloading");
+      button.style.setProperty("--progress", `${Math.round(job.progress)}%`);
       button.disabled = true;
       break;
     case "done":
       button.textContent = "Downloaded";
+      button.classList.add("is-done");
       button.disabled = true;
       break;
     case "failed":
       button.textContent = "Failed – retry";
+      button.classList.add("is-failed");
       button.addEventListener("click", async () => {
         button.disabled = true;
         try {
@@ -184,47 +233,121 @@ function downloadButton(video, job) {
   return button;
 }
 
-function videoCard(video, job) {
-  const card = el("article", "video-card" + (video.featured ? " featured" : ""));
+function metaLine(className, parts, isShort) {
+  const meta = el("p", className);
+  parts.forEach((part, i) => {
+    if (i > 0) meta.append(el("span", "dot", "•"));
+    meta.append(el("span", null, part));
+  });
+  if (isShort) meta.append(el("span", "tag", "Short"));
+  return meta;
+}
+
+// Large card for featured videos: 16:9 image with the ratio badge, title row, button.
+function featuredCard(video, job) {
+  const card = el("article", "video-card feature-card featured");
 
   const link = el("a", "thumb");
   link.href = ytWatchUrl(video.id);
   link.target = "_blank";
   link.rel = "noreferrer";
-  const thumb = safeHttpsUrl(video.thumbnailUrl);
-  if (thumb) {
-    const img = document.createElement("img");
-    img.src = thumb;
-    img.alt = "";
-    img.loading = "lazy";
-    link.append(img);
-  } else {
-    link.append(el("span", "thumb-placeholder"));
-  }
+  link.tabIndex = -1;
+  link.setAttribute("aria-hidden", "true");
+  link.append(thumbNode(video.thumbnailUrl));
+  const badge = el("span", "ratio-badge");
+  badge.append(trendIcon(), el("span", null, ratioLabel(video.ratio)));
+  link.append(badge);
   card.append(link);
 
   const body = el("div", "card-body");
+  const head = el("div", "card-title-row");
   const title = el("a", "title", video.title);
   title.href = ytWatchUrl(video.id);
   title.target = "_blank";
   title.rel = "noreferrer";
-  body.append(title);
+  head.append(title);
+  head.append(el("span", "card-age", timeAgo(video.publishedAt)));
+  body.append(head);
+  body.append(metaLine("meta", [video.channelTitle ?? "Unknown channel", formatViews(video.views)], video.isShort));
 
-  const meta = el("p", "meta");
-  meta.append(el("span", null, video.channelTitle ?? "Unknown channel"));
-  meta.append(el("span", "dot", "·"));
-  meta.append(el("span", null, timeAgo(video.publishedAt)));
-  meta.append(el("span", "dot", "·"));
-  meta.append(el("span", null, formatViews(video.views)));
-  if (video.isShort) meta.append(el("span", "tag", "Short"));
-  body.append(meta);
-
-  const badge = el("span", "ratio" + (video.featured ? " hot" : ""), ratioLabel(video.ratio));
-  body.append(badge);
+  const foot = el("div", "card-foot");
+  foot.append(downloadButton(video, job));
+  body.append(foot);
   card.append(body);
-
-  card.append(downloadButton(video, job));
   return card;
+}
+
+// Compact 16:9 tile with title and meta over a bottom gradient.
+function videoCard(video, job) {
+  const card = el("article", "video-card tile" + (video.featured ? " featured" : ""));
+
+  const link = el("a", "thumb tile-media");
+  link.href = ytWatchUrl(video.id);
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  link.append(thumbNode(video.thumbnailUrl));
+  const overlay = el("span", "tile-overlay");
+  overlay.append(el("span", "title", video.title));
+  overlay.append(metaLine("meta", [video.channelTitle ?? "Unknown channel", timeAgo(video.publishedAt), formatViews(video.views)], video.isShort));
+  link.append(overlay);
+  card.append(link);
+
+  const foot = el("div", "tile-foot");
+  foot.append(el("span", "ratio" + (video.featured ? " hot" : ""), ratioLabel(video.ratio)));
+  foot.append(downloadButton(video, job));
+  card.append(foot);
+  return card;
+}
+
+function jobTitle(job, videosById) {
+  return job.title ?? videosById.get(job.videoId)?.title ?? job.videoId;
+}
+
+function renderSide(jobs, videosById) {
+  const current = jobs.find((job) => job.status === "downloading");
+  if (current) {
+    const box = el("div", "now-card");
+    const media = el("div", "now-media");
+    media.append(thumbNode(ytThumbUrl(current.videoId)));
+    box.append(media);
+    box.append(el("p", "now-title", jobTitle(current, videosById)));
+    const pct = Math.round(current.progress);
+    const row = el("div", "now-progress");
+    const bar = el("div", "progress");
+    const fill = el("div", "progress-fill");
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+    row.append(bar, el("span", "now-pct", `${pct}%`));
+    box.append(row);
+    if (current.channelTitle) box.append(el("p", "meta", current.channelTitle));
+    nowDownloading.replaceChildren(box);
+  } else {
+    nowDownloading.replaceChildren(el("p", "side-empty", "Nothing downloading."));
+  }
+
+  const waiting = jobs.filter((job) => job.status === "pending" || job.status === "failed").slice(0, 6);
+  if (waiting.length === 0) {
+    sideQueue.replaceChildren(el("li", "side-empty", "The queue is empty."));
+    return;
+  }
+  sideQueue.replaceChildren(...waiting.map((job) => {
+    const item = el("li", "compact-item");
+    const media = el("span", "compact-thumb");
+    media.append(thumbNode(ytThumbUrl(job.videoId)));
+    item.append(media);
+    const text = el("div", "compact-text");
+    text.append(el("span", "compact-title", jobTitle(job, videosById)));
+    const parts = [];
+    if (job.channelTitle) parts.push(job.channelTitle);
+    parts.push(job.status === "failed" ? "Failed" : `Added ${timeAgo(job.createdAt)}`);
+    text.append(metaLine("meta" + (job.status === "failed" ? " is-failed" : ""), parts, false));
+    item.append(text);
+    return item;
+  }));
+}
+
+function countLabel(n) {
+  return n === 1 ? "1 video" : `${n} videos`;
 }
 
 async function loadVideos() {
@@ -245,17 +368,30 @@ async function loadVideos() {
       api("/api/jobs"),
     ]);
     const jobByVideo = new Map(jobs.map((job) => [job.videoId, job]));
+    const videosById = new Map(videos.map((video) => [video.id, video]));
 
-    videoList.replaceChildren(...videos.map((video) => videoCard(video, jobByVideo.get(video.id))));
+    const featured = videos.filter((video) => video.featured);
+    const latest = videos.filter((video) => !video.featured);
+    featuredList.replaceChildren(...featured.map((video) => featuredCard(video, jobByVideo.get(video.id))));
+    videoList.replaceChildren(...latest.map((video) => videoCard(video, jobByVideo.get(video.id))));
+    featuredBlock.hidden = featured.length === 0;
+    latestBlock.hidden = latest.length === 0;
+    featuredCount.textContent = countLabel(featured.length);
+    latestCount.textContent = countLabel(latest.length);
     videosEmpty.hidden = videos.length > 0;
+    renderSide(jobs, videosById);
   } catch (err) {
     videosEmpty.hidden = true;
+    featuredBlock.hidden = true;
+    latestBlock.hidden = true;
+    featuredList.replaceChildren();
     videoList.replaceChildren();
     showMessage(videosMessage, err.message);
   }
 }
 
-for (const control of [filterChannel, filterDays, filterSort, filterFeatured, filterHideDownloaded, filterShorts]) {
+const filterRadios = document.querySelectorAll('input[name="filter-days"], input[name="filter-sort"]');
+for (const control of [filterChannel, ...filterRadios, filterFeatured, filterHideDownloaded, filterShorts]) {
   control.addEventListener("change", () => loadVideos().catch(() => {}));
 }
 
@@ -276,6 +412,7 @@ document.getElementById("refresh-btn").addEventListener("click", async () => {
   const button = document.getElementById("refresh-btn");
   clearMessage(videosMessage);
   button.disabled = true;
+  button.classList.add("is-busy");
   try {
     await postJson("/api/refresh", {});
     await loadVideos();
@@ -283,6 +420,7 @@ document.getElementById("refresh-btn").addEventListener("click", async () => {
     showMessage(videosMessage, err.message);
   } finally {
     button.disabled = false;
+    button.classList.remove("is-busy");
   }
 });
 
@@ -297,7 +435,11 @@ function statusChip(status) {
 }
 
 function jobRow(job) {
-  const row = el("article", "job");
+  const row = el("article", `job job-${job.status}`);
+
+  const media = el("span", "job-thumb");
+  media.append(thumbNode(ytThumbUrl(job.videoId)));
+  row.append(media);
 
   const head = el("div", "job-head");
   head.append(el("span", "job-title", job.title ?? job.videoId));
@@ -315,7 +457,7 @@ function jobRow(job) {
   if (job.error) row.append(el("pre", "job-error", job.error));
 
   if (job.status === "failed") {
-    const button = el("button", null, "Retry");
+    const button = el("button", "btn", "Retry");
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
@@ -376,20 +518,13 @@ const channelsMessage = document.getElementById("channels-message");
 const channelsEmpty = document.getElementById("channels-empty");
 
 function channelRow(channel) {
-  const row = el("article", "channel");
+  const row = el("article", "channel" + (channel.active ? "" : " is-paused"));
 
   const link = el("a", "channel-link");
   link.href = ytChannelUrl(channel.id);
   link.target = "_blank";
   link.rel = "noreferrer";
-  const thumb = safeHttpsUrl(channel.thumbnailUrl);
-  if (thumb) {
-    const img = document.createElement("img");
-    img.src = thumb;
-    img.alt = "";
-    img.loading = "lazy";
-    link.append(img);
-  }
+  link.append(thumbNode(channel.thumbnailUrl, "avatar"));
   link.append(el("span", "channel-title", channel.title));
   row.append(link);
 
@@ -401,7 +536,7 @@ function channelRow(channel) {
 
   const actions = el("div", "channel-actions");
 
-  const toggle = el("button", null, channel.active ? "Pause" : "Resume");
+  const toggle = el("button", "btn btn-quiet", channel.active ? "Pause" : "Resume");
   toggle.addEventListener("click", async () => {
     toggle.disabled = true;
     try {
@@ -418,7 +553,7 @@ function channelRow(channel) {
   });
   actions.append(toggle);
 
-  const remove = el("button", "danger", "Remove");
+  const remove = el("button", "btn btn-danger", "Remove");
   remove.addEventListener("click", async () => {
     if (!confirm(`Remove channel "${channel.title}" and its videos?`)) return;
     remove.disabled = true;

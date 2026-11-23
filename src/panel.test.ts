@@ -67,6 +67,27 @@ describe("panel", () => {
     assert.match(js, /if \(filterChannel\.value\) params\.set\("channelId"/);
   });
 
+  test("period and sort chips keep the API values and defaults", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    for (const days of ["1", "7", "30", "90"]) {
+      assert.match(r.body, new RegExp(`name="filter-days" value="${days}"`));
+    }
+    assert.match(r.body, /name="filter-days" value="7" checked/);
+    assert.match(r.body, /name="filter-sort" value="newest" checked/);
+    assert.match(r.body, /name="filter-sort" value="ratio"/);
+    for (const id of ["filter-channel", "filter-featured", "filter-hide-downloaded", "filter-shorts", "add-video-url", "refresh-btn"]) {
+      assert.match(r.body, new RegExp(`id="${id}"`));
+    }
+  });
+
+  test("download button keeps its status labels", () => {
+    const js = appJs();
+    for (const label of ['"Download"', '"Queued"', "`Downloading ${", '"Downloaded"', '"Failed – retry"']) {
+      assert.ok(js.includes(label), `label ${label} present`);
+    }
+  });
+
   test("queue retry reloads the queue and polling stops on leave", () => {
     const js = appJs();
     const jobRow = js.match(/function jobRow[\s\S]*?\n}/);
