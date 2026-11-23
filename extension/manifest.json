@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "miYutu",
-  "version": "0.1.0",
-  "description": "Send YouTube videos to the miYutu service running on your Mac.",
+  "version": "0.2.0",
+  "description": "Send YouTube videos and follow channels in the miYutu service running on your Mac.",
   "permissions": ["contextMenus", "notifications", "storage"],
   "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
   "background": {

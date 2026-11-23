@@ -5,6 +5,8 @@ const form = document.getElementById("form");
 const portInput = document.getElementById("port");
 const status = document.getElementById("status");
 
+document.getElementById("version").textContent = `miYutu extension v${chrome.runtime.getManifest().version}`;
+
 chrome.storage.sync.get({ port: DEFAULT_PORT }).then((items) => {
   portInput.value = String(items.port);
 });

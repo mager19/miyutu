@@ -36,6 +36,26 @@ export function isYouTubeVideoUrl(url) {
   return false;
 }
 
+// Channel root URL ("https://www.youtube.com/@handle", /channel/UC…, /c/…, /user/…)
+// for any page of a channel, or null when the URL is not a channel URL.
+// Mirrors the channel shapes accepted by src/youtube/urls.ts parseChannelRef.
+export function channelRootUrl(url) {
+  const parsed = parseUrl(url);
+  if (!parsed || !YOUTUBE_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const [first, second] = parsed.pathname.split("/").filter((s) => s !== "");
+  if (first === undefined) return null;
+  if (first.startsWith("@") && first.length > 1) {
+    return `https://www.youtube.com/${first}`;
+  }
+  if (first === "channel" && second !== undefined && second.startsWith("UC") && second.length > 2) {
+    return `https://www.youtube.com/channel/${second}`;
+  }
+  if ((first === "c" || first === "user") && second !== undefined) {
+    return `https://www.youtube.com/${first}/${second}`;
+  }
+  return null;
+}
+
 export function apiBase(port) {
   return `http://localhost:${port}`;
 }

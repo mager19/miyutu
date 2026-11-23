@@ -76,11 +76,16 @@ The server binds `0.0.0.0`, so from any device on the same network you can open 
 
 ## Chrome extension
 
-The `extension/` folder holds an unpacked Chrome (MV3) extension that queues videos from youtube.com: a **Send to miYutu** context-menu item on video links, and a button next to the title on watch and Shorts pages.
+The `extension/` folder holds an unpacked Chrome (MV3) extension (works in Chromium browsers such as Brave) that queues videos and follows channels from youtube.com:
+
+- **Send to miYutu**: context-menu item on video links (thumbnails, titles) and a button next to the title on watch pages.
+- **Follow channel in miYutu**: context-menu item on channel links (avatar, `@handle`, channel name) and on any channel page, plus a **Follow in miYutu** button next to the Subscribe button on channel pages. It posts `{ url }` to `POST /api/channels` and confirms with `Following in miYutu: <channel>`.
 
 1. Have miYutu running (`npm start`, or the LaunchAgent).
 2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the repo's `extension/` folder.
 3. If miYutu does not run on the default port `8765`, open the extension's details → **Extension options** and set the port.
+
+**Updating:** keep the extension loaded from this repo's `extension/` folder. After pulling changes, open `brave://extensions` (or `chrome://extensions`), press the **reload (↻)** icon on the miYutu card and reload open YouTube tabs; there is no need to remove it. The card and the options page show the installed version (`manifest.json` → `version`), which is bumped on every extension change (0.2.0: follow channels).
 
 The extension posts `{ url, source: "extension" }` to `POST /api/jobs` on `http://localhost:<port>` and confirms with a notification: `Added to miYutu: <title>` (queued), `Already in miYutu` (already queued), `miYutu: <error>` (rejected) or `miYutu is not running` (service unreachable).
 
