@@ -62,14 +62,28 @@ function postJson(path, payload) {
   });
 }
 
-function showMessage(node, text) {
+// kind "error" uses the danger style and role="alert" so it is announced at once;
+// "info" stays a polite status.
+function showMessage(node, text, kind = "info") {
+  const isError = kind === "error";
   node.textContent = text;
+  node.classList.toggle("is-error", isError);
+  node.setAttribute("role", isError ? "alert" : "status");
   node.hidden = false;
 }
 
 function clearMessage(node) {
   node.textContent = "";
+  node.classList.remove("is-error");
+  node.setAttribute("role", "status");
   node.hidden = true;
+}
+
+// Dims a region and marks it busy while a view reloads.
+function setBusy(node, busy) {
+  node.classList.toggle("is-loading", busy);
+  if (busy) node.setAttribute("aria-busy", "true");
+  else node.removeAttribute("aria-busy");
 }
 
 function timeAgo(iso) {
@@ -143,6 +157,7 @@ function currentHashView() {
 
 function showView(name) {
   activeView = name;
+  stopJobsPoll();
   for (const view of VIEWS) {
     document.getElementById(`view-${view}`).hidden = view !== name;
   }
@@ -164,6 +179,22 @@ function showView(name) {
 
 window.addEventListener("hashchange", () => showView(currentHashView()));
 
+const VIEW_LOADERS = {
+  videos: () => loadVideos(),
+  queue: () => loadQueue(),
+  channels: () => loadChannels(),
+  // Reloading settings would discard unsaved edits, so it is left alone.
+  settings: async () => {},
+};
+
+function reloadActiveView() {
+  return VIEW_LOADERS[activeView]();
+}
+
+function activeMessageNode() {
+  return document.getElementById(`${activeView}-message`);
+}
+
 // ---------------------------------------------------------------- videos
 
 const filterChannel = document.getElementById("filter-channel");
@@ -181,6 +212,9 @@ const latestBlock = document.getElementById("latest-block");
 const latestCount = document.getElementById("latest-count");
 const nowDownloading = document.getElementById("now-downloading");
 const sideQueue = document.getElementById("side-queue");
+const nowPanel = document.getElementById("now-panel");
+const sideQueuePanel = document.getElementById("side-queue-panel");
+const videosLayout = document.getElementById("videos-layout");
 const videosMessage = document.getElementById("videos-message");
 const videosEmpty = document.getElementById("videos-empty");
 
@@ -199,65 +233,143 @@ async function loadChannelsSelect() {
 }
 
 function ratioLabel(ratio) {
-  if (ratio === null || ratio === undefined) return "—";
+  if (ratio === null || ratio === undefined) return null;
   return `${String(ratio).replace(".", ",")}× lo usual`;
 }
 
 // The same button and states serve the Videos and Channels views; `onChange`
 // reloads whichever view owns it and `messageNode` shows its errors.
+// In-progress states use aria-disabled (not disabled) so the button stays
+// focusable and its state is announced; clicks on it do nothing.
+const isInert = (button) => button.getAttribute("aria-disabled") === "true";
+
+function setInert(button, inert) {
+  if (inert) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+}
+
+// One string per job state, so the poll can skip unchanged buttons.
+function jobStateKey(job) {
+  return job ? `${job.status}:${Math.round(job.progress)}` : "none";
+}
+
 function downloadButton(video, job, { onChange = () => loadVideos().catch(() => {}), messageNode = videosMessage } = {}) {
   const button = el("button", "btn btn-download");
   button.type = "button";
+  button.dataset.videoId = video.id;
+  button.dataset.state = jobStateKey(job);
+  const label = (text) => {
+    button.textContent = text;
+    button.setAttribute("aria-label", `${text}: ${video.title}`);
+  };
+  const act = (request) => async () => {
+    if (isInert(button)) return;
+    setInert(button, true);
+    try {
+      await request();
+      onChange();
+    } catch (err) {
+      showMessage(messageNode, err.message, "error");
+      setInert(button, false);
+    }
+  };
+
   if (!job) {
-    button.textContent = "Descargar";
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      try {
-        await postJson("/api/jobs", { url: ytWatchUrl(video.id), source: "panel" });
-        onChange();
-      } catch (err) {
-        showMessage(messageNode, err.message);
-        button.disabled = false;
-      }
-    });
+    label("Descargar");
+    button.addEventListener("click", act(() => postJson("/api/jobs", { url: ytWatchUrl(video.id), source: "panel" })));
     return button;
   }
   switch (job.status) {
     case "pending":
-      button.textContent = "En cola";
+      label("En cola");
       button.classList.add("is-queued");
-      button.disabled = true;
+      setInert(button, true);
       break;
     case "downloading":
-      button.textContent = `Descargando ${Math.round(job.progress)} %`;
+      label(`Descargando ${Math.round(job.progress)} %`);
       button.classList.add("is-downloading");
       button.style.setProperty("--progress", `${Math.round(job.progress)}%`);
-      button.disabled = true;
+      setInert(button, true);
       break;
     case "done":
-      button.textContent = "Descargado";
+      label("Descargado");
       button.classList.add("is-done");
-      button.disabled = true;
+      setInert(button, true);
       break;
     case "failed":
-      button.textContent = "Falló – reintentar";
+      label("Reintentar descarga");
       button.classList.add("is-failed");
-      button.addEventListener("click", async () => {
-        button.disabled = true;
-        try {
-          await postJson(`/api/jobs/${job.id}/retry`, {});
-          onChange();
-        } catch (err) {
-          showMessage(messageNode, err.message);
-          button.disabled = false;
-        }
-      });
+      button.addEventListener("click", act(() => postJson(`/api/jobs/${job.id}/retry`, {})));
       break;
     default:
-      button.textContent = job.status;
-      button.disabled = true;
+      label(job.status);
+      setInert(button, true);
   }
   return button;
+}
+
+// ---------------------------------------------------------------- live job progress
+
+// While any job is pending or downloading, poll /api/jobs every 3 s on the
+// Videos and Canales views and swap only the download buttons (and the side
+// panel). The timer stops as soon as nothing is active or the view changes.
+let jobsPollTimer = null;
+// videoId -> video for the buttons currently on screen.
+let renderedVideos = new Map();
+
+function hasActiveJobs(jobs) {
+  return jobs.some((job) => job.status === "pending" || job.status === "downloading");
+}
+
+function stopJobsPoll() {
+  if (jobsPollTimer !== null) {
+    clearInterval(jobsPollTimer);
+    jobsPollTimer = null;
+  }
+}
+
+function syncJobsPoll(jobs) {
+  const pollable = activeView === "videos" || activeView === "channels";
+  if (pollable && hasActiveJobs(jobs)) {
+    if (jobsPollTimer === null) jobsPollTimer = setInterval(pollJobs, 3000);
+  } else {
+    stopJobsPoll();
+  }
+}
+
+function buttonOptions(view) {
+  return view === "channels"
+    ? { onChange: reloadChannels, messageNode: channelsMessage }
+    : { onChange: () => loadVideos().catch(() => {}), messageNode: videosMessage };
+}
+
+function updateDownloadButtons(view, jobs) {
+  const jobByVideo = new Map(jobs.map((job) => [job.videoId, job]));
+  for (const old of document.querySelectorAll(`#view-${view} .btn-download`)) {
+    const video = renderedVideos.get(old.dataset.videoId);
+    if (!video) continue;
+    const job = jobByVideo.get(video.id);
+    if (old.dataset.state === jobStateKey(job)) continue;
+    const hadFocus = document.activeElement === old;
+    const fresh = downloadButton(video, job, buttonOptions(view));
+    old.replaceWith(fresh);
+    if (hadFocus) fresh.focus();
+  }
+}
+
+async function pollJobs() {
+  if (document.visibilityState !== "visible") return;
+  const view = activeView;
+  let jobs;
+  try {
+    jobs = await api("/api/jobs");
+  } catch {
+    return; // transient; the next tick retries
+  }
+  if (view !== activeView) return;
+  updateDownloadButtons(view, jobs);
+  if (view === "videos") renderSide(jobs, renderedVideos);
+  syncJobsPoll(jobs);
 }
 
 function metaLine(className, parts, isShort) {
@@ -281,9 +393,12 @@ function featuredCard(video, job) {
   link.tabIndex = -1;
   link.setAttribute("aria-hidden", "true");
   link.append(thumbNode(video.thumbnailUrl));
-  const badge = el("span", "ratio-badge");
-  badge.append(trendIcon(), el("span", null, ratioLabel(video.ratio)));
-  link.append(badge);
+  const ratio = ratioLabel(video.ratio);
+  if (ratio) {
+    const badge = el("span", "ratio-badge");
+    badge.append(trendIcon(), el("span", null, ratio));
+    link.append(badge);
+  }
   card.append(link);
 
   const body = el("div", "card-body");
@@ -320,7 +435,8 @@ function videoCard(video, job) {
   card.append(link);
 
   const foot = el("div", "tile-foot");
-  foot.append(el("span", "ratio" + (video.featured ? " hot" : ""), ratioLabel(video.ratio)));
+  const ratio = ratioLabel(video.ratio);
+  if (ratio) foot.append(el("span", "ratio" + (video.featured ? " hot" : ""), ratio));
   foot.append(downloadButton(video, job));
   card.append(foot);
   return card;
@@ -348,11 +464,14 @@ function renderSide(jobs, videosById) {
     box.append(row);
     if (current.channelTitle) box.append(el("p", "meta", current.channelTitle));
     nowDownloading.replaceChildren(box);
+    nowPanel.classList.remove("is-empty");
   } else {
     nowDownloading.replaceChildren(el("p", "side-empty", "No hay descargas en curso."));
+    nowPanel.classList.add("is-empty");
   }
 
   const waiting = jobs.filter((job) => job.status === "pending" || job.status === "failed").slice(0, 6);
+  sideQueuePanel.classList.toggle("is-empty", waiting.length === 0);
   if (waiting.length === 0) {
     sideQueue.replaceChildren(el("li", "side-empty", "La cola está vacía."));
     return;
@@ -379,6 +498,7 @@ function countLabel(n) {
 
 async function loadVideos() {
   clearMessage(videosMessage);
+  setBusy(videosLayout, true);
   try {
     await loadChannelsSelect();
     const params = new URLSearchParams({
@@ -407,13 +527,19 @@ async function loadVideos() {
     latestCount.textContent = countLabel(latest.length);
     videosEmpty.hidden = videos.length > 0;
     renderSide(jobs, videosById);
+    if (activeView === "videos") {
+      renderedVideos = videosById;
+      syncJobsPoll(jobs);
+    }
   } catch (err) {
     videosEmpty.hidden = true;
     featuredBlock.hidden = true;
     latestBlock.hidden = true;
     featuredList.replaceChildren();
     videoList.replaceChildren();
-    showMessage(videosMessage, err.message);
+    showMessage(videosMessage, err.message, "error");
+  } finally {
+    setBusy(videosLayout, false);
   }
 }
 
@@ -422,32 +548,41 @@ for (const control of [filterChannel, ...filterRadios, filterFeatured, filterHid
   control.addEventListener("change", () => loadVideos().catch(() => {}));
 }
 
+// The paste-URL form lives in the topbar: it queues the video, reloads the
+// active view and reports in that view's message line.
 document.getElementById("add-video-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  clearMessage(videosMessage);
   const input = document.getElementById("add-video-url");
+  const message = activeMessageNode();
+  clearMessage(message);
   try {
     await postJson("/api/jobs", { url: input.value.trim(), source: "panel" });
     input.value = "";
-    loadVideos().catch(() => {});
+    await reloadActiveView().catch(() => {});
+    showMessage(activeMessageNode(), "Video agregado a las descargas.");
   } catch (err) {
-    showMessage(videosMessage, err.message);
+    showMessage(message, err.message, "error");
   }
 });
 
+// Refresh polls the feeds, then reloads whichever view is open.
 document.getElementById("refresh-btn").addEventListener("click", async () => {
   const button = document.getElementById("refresh-btn");
-  clearMessage(videosMessage);
+  const message = activeMessageNode();
+  clearMessage(message);
   button.disabled = true;
   button.classList.add("is-busy");
+  button.setAttribute("aria-busy", "true");
   try {
     await postJson("/api/refresh", {});
-    await loadVideos();
+    await reloadActiveView();
+    if (activeView === "settings") showMessage(message, "Canales actualizados.");
   } catch (err) {
-    showMessage(videosMessage, err.message);
+    showMessage(activeMessageNode(), err.message, "error");
   } finally {
     button.disabled = false;
     button.classList.remove("is-busy");
+    button.removeAttribute("aria-busy");
   }
 });
 
@@ -491,7 +626,7 @@ function jobRow(job) {
   if (job.error) row.append(el("pre", "job-error", translateError(job.error)));
 
   if (job.status === "failed") {
-    const button = el("button", "btn", "Reintentar");
+    const button = el("button", "btn", "Reintentar descarga");
     button.type = "button";
     button.addEventListener("click", async () => {
       button.disabled = true;
@@ -633,25 +768,51 @@ function channelRow(channel, videos, jobByVideo) {
       });
       reloadChannels();
     } catch (err) {
-      showMessage(channelsMessage, err.message);
+      showMessage(channelsMessage, err.message, "error");
       toggle.disabled = false;
     }
   });
   actions.append(toggle);
 
+  // Inline two-step confirmation: the first click arms the button for 4 s,
+  // a second click within that window removes the channel.
   const remove = el("button", "btn btn-danger", "Quitar");
   remove.type = "button";
+  remove.setAttribute("aria-label", `Quitar el canal ${channel.title}`);
+  const hint = el("span", "confirm-hint");
+  hint.setAttribute("role", "status");
+  let disarmTimer = null;
+  const disarm = () => {
+    clearTimeout(disarmTimer);
+    disarmTimer = null;
+    remove.classList.remove("is-confirming");
+    remove.textContent = "Quitar";
+    remove.setAttribute("aria-label", `Quitar el canal ${channel.title}`);
+    hint.textContent = "";
+  };
   remove.addEventListener("click", async () => {
-    if (!confirm(`¿Quitar el canal "${channel.title}" y sus videos?`)) return;
-    remove.disabled = true;
+    if (isInert(remove)) return;
+    if (disarmTimer === null) {
+      remove.classList.add("is-confirming");
+      remove.textContent = "Confirmar";
+      remove.setAttribute("aria-label", `Confirmar: quitar el canal ${channel.title} y sus videos`);
+      hint.textContent = "Se quitarán sus videos";
+      disarmTimer = setTimeout(disarm, 4000);
+      return;
+    }
+    clearTimeout(disarmTimer);
+    setInert(remove, true);
     try {
       await api(`/api/channels/${encodeURIComponent(channel.id)}`, { method: "DELETE" });
       reloadChannels();
     } catch (err) {
-      showMessage(channelsMessage, err.message);
-      remove.disabled = false;
+      disarm();
+      showMessage(channelsMessage, err.message, "error");
+      setInert(remove, false);
     }
   });
+  remove.addEventListener("blur", () => { if (disarmTimer !== null) disarm(); });
+  actions.append(hint);
   actions.append(remove);
   head.append(actions);
   row.append(head);
@@ -674,6 +835,7 @@ function channelRow(channel, videos, jobByVideo) {
 
 async function loadChannels() {
   clearMessage(channelsMessage);
+  setBusy(channelList, true);
   try {
     // One videos call for all channels, grouped client-side (newest first).
     const [channels, videos, jobs] = await Promise.all([
@@ -691,10 +853,16 @@ async function loadChannels() {
     const jobByVideo = new Map(jobs.map((job) => [job.videoId, job]));
     channelList.replaceChildren(...channels.map((channel) => channelRow(channel, byChannel.get(channel.id) ?? [], jobByVideo)));
     channelsEmpty.hidden = channels.length > 0;
+    if (activeView === "channels") {
+      renderedVideos = new Map([...byChannel.values()].flat().map((video) => [video.id, video]));
+      syncJobsPoll(jobs);
+    }
   } catch (err) {
     channelsEmpty.hidden = true;
     channelList.replaceChildren();
-    showMessage(channelsMessage, err.message);
+    showMessage(channelsMessage, err.message, "error");
+  } finally {
+    setBusy(channelList, false);
   }
 }
 
@@ -707,9 +875,15 @@ document.getElementById("add-channel-form").addEventListener("submit", async (ev
     input.value = "";
     reloadChannels();
   } catch (err) {
-    showMessage(channelsMessage, err.message);
+    showMessage(channelsMessage, err.message, "error");
   }
 });
+
+function importSummary(added, skipped) {
+  const addedText = added === 1 ? "Se importó 1 canal" : `Se importaron ${added} canales`;
+  const skippedText = skipped === 1 ? "1 ya estaba registrado" : `${skipped} ya estaban registrados`;
+  return `${addedText}; ${skippedText}.`;
+}
 
 const takeoutFile = document.getElementById("takeout-file");
 const takeoutFileName = document.getElementById("takeout-file-name");
@@ -734,10 +908,10 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
       headers: { "content-type": "text/csv" },
       body: csv,
     });
-    showMessage(channelsMessage, `Se importaron ${result.added} canal(es); ${result.skipped} ya estaban registrados.`);
+    showMessage(channelsMessage, importSummary(result.added, result.skipped));
     reloadChannels();
   } catch (err) {
-    showMessage(channelsMessage, err.message);
+    showMessage(channelsMessage, err.message, "error");
   } finally {
     importButton.disabled = false;
   }
@@ -759,7 +933,7 @@ async function loadSettings() {
     document.getElementById("set-max-height").value = String(settings.maxHeight);
     document.getElementById("set-cookies-browser").value = settings.cookiesBrowser;
   } catch (err) {
-    showMessage(settingsMessage, err.message);
+    showMessage(settingsMessage, err.message, "error");
   }
 }
 
@@ -786,7 +960,7 @@ settingsForm.addEventListener("submit", async (event) => {
     });
     showMessage(settingsMessage, "Ajustes guardados.");
   } catch (err) {
-    showMessage(settingsMessage, err.message);
+    showMessage(settingsMessage, err.message, "error");
   }
 });
 

@@ -83,7 +83,7 @@ describe("panel", () => {
 
   test("download button keeps its status labels (in Spanish)", () => {
     const js = appJs();
-    for (const label of ['"Descargar"', '"En cola"', "`Descargando ${Math.round(job.progress)} %`", '"Descargado"', '"Falló – reintentar"']) {
+    for (const label of ['"Descargar"', '"En cola"', "`Descargando ${Math.round(job.progress)} %`", '"Descargado"', '"Reintentar descarga"']) {
       assert.ok(js.includes(label), `label ${label} present`);
     }
   });
@@ -92,7 +92,7 @@ describe("panel", () => {
     const app = makePanelApp();
     const r = await app.inject({ method: "GET", url: "/" });
     assert.match(r.body, /<html lang="es">/);
-    for (const text of ["Videos", "Cola", "Canales", "Ajustes", "Todos los canales", "7 días", "Solo destacados",
+    for (const text of ["Videos", "Descargas", "Cola", "Canales", "Ajustes", "Todos los canales", "7 días", "Solo destacados",
       "Ocultar descargados", "Mostrar Shorts", "Más recientes", "Más destacados", "Destacados", "Recientes",
       "Descargando ahora", "Ver todo", "Videos por canal"]) {
       assert.ok(r.body.includes(`>${text}<`), `visible text "${text}" present`);
@@ -144,6 +144,97 @@ describe("panel", () => {
     assert.match(write[0], /try \{[\s\S]*localStorage\.setItem[\s\S]*\} catch/);
     // Videos come from the existing endpoint, one call for all channels.
     assert.match(js, /api\("\/api\/videos\?days=90&sort=newest"\)/);
+  });
+
+  test("settings options keep their values with readable labels", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    for (const [value, label] of [["chrome", "Chrome"], ["safari", "Safari"], ["firefox", "Firefox"], ["brave", "Brave"],
+      ["edge", "Edge"], ["chromium", "Chromium"], ["none", "Ninguno (solo videos públicos)"], ["480", "480p"], ["1080", "1080p"], ["2160", "2160p"]]) {
+      assert.ok(r.body.includes(`<option value="${value}">${label}</option>`), `option ${value} -> ${label}`);
+    }
+  });
+
+  test("errors use the error style and role=alert; info stays a status", () => {
+    const js = appJs();
+    const fn = js.match(/function showMessage[\s\S]*?\n}/);
+    assert.ok(fn, "showMessage found");
+    const showMessage = new Function(`${fn[0]}\nreturn showMessage;`)() as (n: unknown, t: string, k?: string) => void;
+    const fakeNode = () => {
+      const attrs: Record<string, string> = {};
+      const classes = new Set<string>();
+      return {
+        attrs, classes, textContent: "", hidden: true,
+        setAttribute: (k: string, v: string) => { attrs[k] = v; },
+        classList: { toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); } },
+      };
+    };
+    const err = fakeNode();
+    showMessage(err, "boom", "error");
+    assert.equal(err.attrs.role, "alert");
+    assert.ok(err.classes.has("is-error"));
+    assert.equal(err.textContent, "boom");
+    assert.equal(err.hidden, false);
+    const info = fakeNode();
+    showMessage(info, "ok");
+    assert.equal(info.attrs.role, "status");
+    assert.ok(!info.classes.has("is-error"));
+    // Every caught API error is shown as an error.
+    assert.doesNotMatch(js, /showMessage\([^)]*err\.message\)/);
+    const css = readFileSync(join(import.meta.dirname, "..", "public", "styles.css"), "utf8");
+    assert.match(css, /\.message\.is-error\s*\{/);
+  });
+
+  test("in-progress download buttons use aria-disabled and ignore clicks", () => {
+    const js = appJs();
+    const fn = js.match(/function downloadButton[\s\S]*?\n}/);
+    assert.ok(fn, "downloadButton found");
+    const body = fn[0];
+    assert.doesNotMatch(body, /\.disabled\s*=/);
+    for (const state of ['"pending"', '"downloading"', '"done"']) {
+      const branch = body.split(`case ${state}:`)[1].split("break;")[0];
+      assert.match(branch, /setInert\(button, true\)/, `${state} is aria-disabled`);
+    }
+    assert.match(body, /if \(isInert\(button\)\) return;/);
+    assert.match(body, /setAttribute\("aria-label", `\$\{text\}: \$\{video\.title\}`\)/);
+    assert.match(js, /const isInert = \(button\) => button\.getAttribute\("aria-disabled"\) === "true"/);
+  });
+
+  test("refresh and the topbar add form act on the active view", () => {
+    const js = appJs();
+    const refresh = js.match(/getElementById\("refresh-btn"\)\.addEventListener[\s\S]*?\n}\);/);
+    assert.ok(refresh, "refresh handler found");
+    assert.match(refresh[0], /reloadActiveView\(\)/);
+    assert.match(refresh[0], /activeMessageNode\(\)/);
+    assert.doesNotMatch(refresh[0], /loadVideos|videosMessage/);
+    const add = js.match(/getElementById\("add-video-form"\)\.addEventListener[\s\S]*?\n}\);/);
+    assert.ok(add, "add handler found");
+    assert.match(add[0], /reloadActiveView\(\)/);
+    assert.doesNotMatch(add[0], /loadVideos|videosMessage/);
+  });
+
+  test("job progress polls only while jobs are active and stops on view change", () => {
+    const js = appJs();
+    const has = js.match(/function hasActiveJobs[\s\S]*?\n}/);
+    assert.ok(has, "hasActiveJobs found");
+    const hasActiveJobs = new Function(`${has[0]}\nreturn hasActiveJobs;`)() as (jobs: { status: string }[]) => boolean;
+    assert.equal(hasActiveJobs([{ status: "done" }, { status: "failed" }]), false);
+    assert.equal(hasActiveJobs([{ status: "done" }, { status: "pending" }]), true);
+    assert.equal(hasActiveJobs([{ status: "downloading" }]), true);
+    assert.equal(hasActiveJobs([]), false);
+    const sync = js.match(/function syncJobsPoll[\s\S]*?\n}/);
+    assert.ok(sync, "syncJobsPoll found");
+    assert.match(sync[0], /hasActiveJobs\(jobs\)/);
+    assert.match(sync[0], /stopJobsPoll\(\)/);
+    assert.match(js, /clearInterval\(jobsPollTimer\)/);
+    const showView = js.match(/function showView[\s\S]*?\n}/);
+    assert.ok(showView && /stopJobsPoll\(\)/.test(showView[0]), "view change stops the poll");
+  });
+
+  test("removing a channel asks inline, not with confirm()", () => {
+    const js = appJs();
+    assert.doesNotMatch(js, /\bconfirm\(/);
+    assert.match(js, /setTimeout\(disarm, 4000\)/);
   });
 
   test("queue retry reloads the queue and polling stops on leave", () => {

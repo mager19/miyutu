@@ -13,10 +13,15 @@
       <h1 class="brand">mi<span>Yutu</span></h1>
       <nav class="tabs" id="tabs" aria-label="Vistas">
         <a href="#videos" data-view="videos">Videos</a>
-        <a href="#queue" data-view="queue">Cola</a>
+        <a href="#queue" data-view="queue">Descargas</a>
         <a href="#channels" data-view="channels">Canales</a>
         <a href="#settings" data-view="settings">Ajustes</a>
       </nav>
+      <form id="add-video-form" class="add-url">
+        <label class="sr-only" for="add-video-url">URL de video de YouTube</label>
+        <input type="text" id="add-video-url" placeholder="Pega una URL de YouTube" autocomplete="off" required>
+        <button type="submit" class="btn btn-primary">Agregar</button>
+      </form>
       <div class="top-actions">
         <button type="button" id="refresh-btn" class="icon-btn" aria-label="Actualizar canales" title="Actualizar canales">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
@@ -31,40 +36,37 @@
 
     <main>
       <section id="view-videos" class="view" hidden>
-        <div class="chips-bar">
-          <div class="chips" role="group" aria-label="Filtros">
+        <div class="chips-bar" role="group" aria-label="Filtros de videos">
+          <div class="chip-group" role="group" aria-label="Alcance">
             <label class="chip chip-select">
               <span class="sr-only">Canal</span>
               <select id="filter-channel"><option value="">Todos los canales</option></select>
             </label>
-
             <div class="segmented" role="radiogroup" aria-label="Periodo">
               <label class="seg"><input type="radio" name="filter-days" value="1"><span>24 h</span></label>
               <label class="seg"><input type="radio" name="filter-days" value="7" checked><span>7 días</span></label>
               <label class="seg"><input type="radio" name="filter-days" value="30"><span>30 días</span></label>
               <label class="seg"><input type="radio" name="filter-days" value="90"><span>90 días</span></label>
             </div>
+          </div>
 
+          <div class="chip-group" role="group" aria-label="Filtros">
             <label class="chip chip-toggle"><input type="checkbox" id="filter-featured"><span>Solo destacados</span></label>
             <label class="chip chip-toggle"><input type="checkbox" id="filter-hide-downloaded"><span>Ocultar descargados</span></label>
             <label class="chip chip-toggle"><input type="checkbox" id="filter-shorts"><span>Mostrar Shorts</span></label>
+          </div>
 
+          <div class="chip-group chip-group-sort">
             <div class="segmented" role="radiogroup" aria-label="Orden">
               <label class="seg"><input type="radio" name="filter-sort" value="newest" checked><span>Más recientes</span></label>
               <label class="seg"><input type="radio" name="filter-sort" value="ratio"><span>Más destacados</span></label>
             </div>
           </div>
-
-          <form id="add-video-form" class="add-url">
-            <label class="sr-only" for="add-video-url">URL de video de YouTube</label>
-            <input type="text" id="add-video-url" placeholder="Pega una URL de YouTube" autocomplete="off" required>
-            <button type="submit" class="btn">Agregar</button>
-          </form>
         </div>
 
         <p id="videos-message" class="message" role="status" hidden></p>
 
-        <div class="videos-layout">
+        <div class="videos-layout" id="videos-layout">
           <div class="videos-main">
             <section class="block" id="featured-block" aria-labelledby="featured-heading" hidden>
               <header class="block-head">
@@ -82,18 +84,18 @@
               <div id="video-list" class="latest-grid"></div>
             </section>
 
-            <p id="videos-empty" class="empty" hidden>No hay videos en este periodo.</p>
+            <p id="videos-empty" class="empty" hidden><strong>No hay videos en este periodo.</strong> Prueba con un periodo más amplio o activa «Mostrar Shorts».</p>
           </div>
 
           <aside class="videos-side" aria-label="Descargas">
-            <section class="panel side-panel" aria-labelledby="now-heading">
+            <section class="panel side-panel" id="now-panel" aria-labelledby="now-heading">
               <header class="block-head">
                 <h2 id="now-heading">Descargando ahora</h2>
               </header>
               <div id="now-downloading"></div>
             </section>
 
-            <section class="panel side-panel" aria-labelledby="side-queue-heading">
+            <section class="panel side-panel" id="side-queue-panel" aria-labelledby="side-queue-heading">
               <header class="block-head">
                 <h2 id="side-queue-heading">Cola</h2>
                 <a href="#queue" class="view-all">Ver todo</a>
@@ -106,8 +108,9 @@
 
       <section id="view-queue" class="view" hidden>
         <header class="page-head">
-          <h2>Cola</h2>
+          <h2>Descargas</h2>
         </header>
+        <p id="queue-message" class="message" role="status" hidden></p>
         <div id="queue-banner" class="banner" role="status" hidden></div>
         <div id="job-list" class="job-list"></div>
         <p id="queue-empty" class="empty" hidden>La cola está vacía.</p>
@@ -122,7 +125,7 @@
           <form id="add-channel-form" class="inline-form">
             <label class="sr-only" for="add-channel-url">URL de canal de YouTube</label>
             <input type="text" id="add-channel-url" placeholder="URL de canal de YouTube" autocomplete="off" required>
-            <button type="submit" class="btn">Agregar</button>
+            <button type="submit" class="btn btn-primary">Agregar</button>
           </form>
 
           <form id="import-form" class="inline-form">
@@ -147,7 +150,7 @@
         </div>
 
         <p id="channels-message" class="message" role="status" hidden></p>
-        <div id="channel-list" class="channel-grid"></div>
+        <div id="channel-list" class="channel-grid" aria-live="polite"></div>
         <p id="channels-empty" class="empty" hidden>Aún no hay canales.</p>
       </section>
 
@@ -162,38 +165,42 @@
           <label class="field">Intervalo de revisión (minutos)
             <input type="number" id="set-poll-minutes" min="5" step="1">
           </label>
-          <label class="field">Umbral de destacado (× vistas usuales)
-            <input type="number" id="set-threshold" min="1" step="0.1">
-          </label>
-          <label class="field field-wide">URL de la lista de entrada
-            <input type="text" id="set-inbox-url" placeholder="opcional">
-          </label>
+          <div class="field">
+            <label for="set-threshold">Umbral de destacado (× vistas usuales)</label>
+            <input type="number" id="set-threshold" min="1" step="0.1" aria-describedby="help-threshold">
+            <p class="field-help" id="help-threshold">Un video se marca como destacado cuando sus vistas por día superan este múltiplo de lo usual en su canal.</p>
+          </div>
+          <div class="field field-wide">
+            <label for="set-inbox-url">URL de la lista de entrada</label>
+            <input type="text" id="set-inbox-url" placeholder="opcional" aria-describedby="help-inbox">
+            <p class="field-help" id="help-inbox">Los videos que agregues a esta lista de YouTube se ponen en cola de descarga automáticamente.</p>
+          </div>
           <label class="field">Altura máxima
             <span class="select-wrap">
               <select id="set-max-height">
-                <option value="480">480</option>
-                <option value="720">720</option>
-                <option value="1080">1080</option>
-                <option value="1440">1440</option>
-                <option value="2160">2160</option>
+                <option value="480">480p</option>
+                <option value="720">720p</option>
+                <option value="1080">1080p</option>
+                <option value="1440">1440p</option>
+                <option value="2160">2160p</option>
               </select>
             </span>
           </label>
           <label class="field">Navegador para cookies
             <span class="select-wrap">
               <select id="set-cookies-browser">
-                <option value="chrome">chrome</option>
-                <option value="safari">safari</option>
-                <option value="firefox">firefox</option>
-                <option value="brave">brave</option>
-                <option value="edge">edge</option>
-                <option value="chromium">chromium</option>
-                <option value="none">ninguno (solo videos públicos)</option>
+                <option value="chrome">Chrome</option>
+                <option value="safari">Safari</option>
+                <option value="firefox">Firefox</option>
+                <option value="brave">Brave</option>
+                <option value="edge">Edge</option>
+                <option value="chromium">Chromium</option>
+                <option value="none">Ninguno (solo videos públicos)</option>
               </select>
             </span>
           </label>
           <div class="form-actions">
-            <button type="submit" class="btn">Guardar</button>
+            <button type="submit" class="btn btn-primary">Guardar</button>
           </div>
         </form>
         <p id="settings-message" class="message" role="status" hidden></p>
