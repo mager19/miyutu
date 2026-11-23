@@ -60,5 +60,21 @@ export function openDbSchema(db: DatabaseSync): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS saved (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER NOT NULL UNIQUE,
+      video_id TEXT NOT NULL,
+      original_path TEXT NOT NULL,
+      comment TEXT NOT NULL DEFAULT '',
+      saved_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_tags (
+      saved_id INTEGER NOT NULL,
+      tag TEXT NOT NULL,
+      PRIMARY KEY (saved_id, tag)
+    );
   `);
 }

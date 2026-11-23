@@ -139,6 +139,11 @@ export function retryJob(db: DatabaseSync, id: number, now: Date): Job {
   return toJob(getJobRow(db, id) as JobRow);
 }
 
+/** Store the (possibly moved) file path of a job, e.g. after saving it into Guardados. */
+export function setJobFilePath(db: DatabaseSync, jobId: number, filePath: string, now: Date): void {
+  db.prepare("UPDATE jobs SET file_path = ?, updated_at = ? WHERE id = ?").run(filePath, now.toISOString(), jobId);
+}
+
 /** Return jobs left in `downloading` by an interrupted run to `pending`; returns how many. */
 export function resetInterrupted(db: DatabaseSync, now: Date): number {
   const result = db.prepare("UPDATE jobs SET status = 'pending', updated_at = ? WHERE status = 'downloading'").run(
