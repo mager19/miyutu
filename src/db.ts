@@ -76,5 +76,13 @@ export function openDbSchema(db: DatabaseSync): void {
       tag TEXT NOT NULL,
       PRIMARY KEY (saved_id, tag)
     );
+
+    CREATE TABLE IF NOT EXISTS playback (
+      job_id INTEGER PRIMARY KEY,
+      position REAL NOT NULL,
+      duration REAL NOT NULL,
+      watched INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
   `);
 }
