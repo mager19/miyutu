@@ -82,6 +82,8 @@ type WorkerHandle = ReturnType<typeof startWorker>;
 let poller: PollerHandle | null = null;
 let worker: WorkerHandle | null = null;
 
+const savedPosterAsset = fileURLToPath(new URL("../assets/guardados-poster.jpg", import.meta.url));
+
 const app = buildServer({
   db,
   fetchText: defaultFetchText,
@@ -95,6 +97,7 @@ const app = buildServer({
   },
   now,
   publicDir: fileURLToPath(new URL("../public", import.meta.url)),
+  savedPosterAsset,
 });
 
 const port = serverPort();

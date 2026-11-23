@@ -3,6 +3,19 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { XMLParser } from "fast-xml-parser";
 import type { DatabaseSync } from "node:sqlite";
+import { stat } from "node:fs/promises";
+import {
+  deleteSaved,
+  getSaved,
+  getSavedByJobId,
+  insertSaved,
+  listSaved,
+  listTags,
+  normalizeTags,
+  updateSaved,
+  type SavedRow,
+} from "./store/saved.ts";
+import { ensureSavedPoster, FileMoveError, moveWithThumbnail, savedTargetPath } from "./library/saved-files.ts";
 import type { FetchText } from "./youtube/feed.ts";
 import { channelFeedUrl, HttpError } from "./youtube/feed.ts";
 import { parseChannelPage } from "./youtube/channel-page.ts";
@@ -10,7 +23,7 @@ import { fetchOEmbed } from "./youtube/oembed.ts";
 import { parseChannelRef, parseVideoId } from "./youtube/urls.ts";
 import { parseTakeoutCsv } from "./youtube/takeout.ts";
 import { addChannel, listChannels, removeChannel, setChannelActive } from "./store/channels.ts";
-import { enqueue, getJob, listJobs, retryJob, type JobSource } from "./store/jobs.ts";
+import { enqueue, getJob, listJobs, retryJob, setJobFilePath, type JobSource } from "./store/jobs.ts";
 import { listRecentVideos, type RecentVideosFilter, type VideoRow } from "./store/videos.ts";
 import { getSettings, SettingsError, updateSettings, type Settings } from "./settings.ts";
 import { withFeatured } from "./featured.ts";
@@ -22,6 +35,7 @@ export type ServerDeps = {
   worker: { status(): { paused: string | null; current: number | null }; kick(): void };
   now: () => Date;
   publicDir: string;
+  savedPosterAsset?: string;
 };
 
 const ALLOWED_DAYS = [1, 7, 30, 90] as const;
@@ -70,6 +84,25 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+async function fileExists(path: string | null): Promise<boolean> {
+  if (!path) return false;
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function savedIdsByJobId(db: DatabaseSync): Map<number, number> {
+  const rows = db.prepare("SELECT id, job_id FROM saved").all() as { id: number; job_id: number }[];
+  const map = new Map<number, number>();
+  for (const row of rows) {
+    map.set(Number(row.job_id), Number(row.id));
+  }
+  return map;
+}
+
 type VideosQuery = {
   channelId?: string;
   days: number;
@@ -98,8 +131,27 @@ function asObject(body: unknown): Record<string, unknown> | null {
   return null;
 }
 
+type SavedPayload = { tags?: string[]; comment?: string };
+
+function validateSavedPayload(body: Record<string, unknown>): SavedPayload | { error: string } {
+  const result: SavedPayload = {};
+  if (body.tags !== undefined) {
+    if (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string")) {
+      return { error: "invalid tags" };
+    }
+    result.tags = body.tags as string[];
+  }
+  if (body.comment !== undefined) {
+    if (typeof body.comment !== "string" || body.comment.length > 5000) {
+      return { error: "invalid comment" };
+    }
+    result.comment = body.comment;
+  }
+  return result;
+}
+
 export function buildServer(deps: ServerDeps): FastifyInstance {
-  const { db, fetchText, poller, worker, now, publicDir } = deps;
+  const { db, fetchText, poller, worker, now, publicDir, savedPosterAsset = "" } = deps;
 
   const app = Fastify({ logger: false });
 
@@ -203,7 +255,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.get("/api/jobs", async (_request, reply) => {
-    return reply.send(listJobs(db));
+    const savedIds = savedIdsByJobId(db);
+    return reply.send(
+      listJobs(db).map((job) => ({ ...job, savedId: savedIds.get(job.id) ?? null })),
+    );
   });
 
   app.post("/api/jobs/:id/retry", async (request, reply) => {
@@ -411,6 +466,173 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       currentJobId: status.current,
       pendingCount,
     });
+  });
+
+  app.get("/api/saved", async (request, reply) => {
+    const query = request.query as Record<string, unknown>;
+    const rows = listSaved(db, {
+      tag: typeof query.tag === "string" ? query.tag : undefined,
+      q: typeof query.q === "string" ? query.q : undefined,
+    });
+    const saved = await Promise.all(
+      rows.map(async (row) => ({ ...row, fileExists: await fileExists(row.filePath) })),
+    );
+    return reply.send({ saved });
+  });
+
+  app.post("/api/saved", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const body = asObject(request.body);
+    if (!body) {
+      return badRequest(reply, "body required");
+    }
+
+    const rawJobId = body.jobId;
+    if (typeof rawJobId !== "number" || !Number.isInteger(rawJobId) || rawJobId <= 0) {
+      return badRequest(reply, "invalid jobId");
+    }
+    const jobId = rawJobId;
+
+    const payload = validateSavedPayload(body);
+    if ("error" in payload) {
+      return badRequest(reply, payload.error);
+    }
+    const tags = payload.tags ?? [];
+    const comment = payload.comment ?? "";
+
+    const job = getJob(db, jobId);
+    if (!job) {
+      return reply.status(404).send({ error: "job not found" });
+    }
+    if (job.status !== "done") {
+      return badRequest(reply, "job not done");
+    }
+    if (getSavedByJobId(db, jobId)) {
+      return reply.status(409).send({ error: "already saved" });
+    }
+
+    const originalPath = job.filePath;
+    if (!originalPath || !(await fileExists(originalPath))) {
+      return reply.status(404).send({ error: "file not found" });
+    }
+
+    const settings = getSettings(db);
+    const libraryRoot = settings.libraryRoot;
+    if (!libraryRoot) {
+      return badRequest(reply, "library root not set");
+    }
+
+    const targetPath = savedTargetPath(libraryRoot, originalPath);
+    try {
+      await moveWithThumbnail(originalPath, targetPath);
+    } catch (err) {
+      if (err instanceof FileMoveError) {
+        if (err.code === "missing") {
+          return reply.status(404).send({ error: "file not found" });
+        }
+        if (err.code === "exists") {
+          return reply.status(409).send({ error: "target exists" });
+        }
+      }
+      throw err;
+    }
+
+    try {
+      setJobFilePath(db, jobId, targetPath, now());
+      const saved = insertSaved(
+        db,
+        { jobId, videoId: job.videoId, originalPath, comment, tags },
+        now(),
+      );
+
+      await ensureSavedPoster(libraryRoot, savedPosterAsset).catch((err: unknown) => {
+        console.error(`ensure saved poster failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+
+      return reply.status(201).send({ saved });
+    } catch (err) {
+      try {
+        await moveWithThumbnail(targetPath, originalPath);
+      } catch (rollbackErr) {
+        console.error(
+          `rollback saved move failed: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+        );
+      }
+      return reply.status(500).send({ error: "internal server error" });
+    }
+  });
+
+  app.patch("/api/saved/:id", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const id = Number(idParam);
+
+    const body = asObject(request.body);
+    if (!body) {
+      return badRequest(reply, "body required");
+    }
+
+    const payload = validateSavedPayload(body);
+    if ("error" in payload) {
+      return badRequest(reply, payload.error);
+    }
+    const patch: { tags?: string[]; comment?: string } = {};
+    if (payload.tags !== undefined) patch.tags = payload.tags;
+    if (payload.comment !== undefined) patch.comment = payload.comment;
+
+    const saved = updateSaved(db, id, patch, now());
+    if (!saved) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    return reply.send({ saved });
+  });
+
+  app.delete("/api/saved/:id", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const id = Number(idParam);
+
+    const saved = getSaved(db, id);
+    if (!saved) {
+      return reply.status(404).send({ error: "not found" });
+    }
+
+    if (saved.filePath && (await fileExists(saved.filePath))) {
+      try {
+        await moveWithThumbnail(saved.filePath, saved.originalPath);
+      } catch (err) {
+        if (err instanceof FileMoveError && err.code === "exists") {
+          return reply.status(409).send({ error: "original path occupied" });
+        }
+        throw err;
+      }
+      setJobFilePath(db, saved.jobId, saved.originalPath, now());
+    }
+
+    deleteSaved(db, id);
+    return reply.send({ ok: true });
+  });
+
+  app.get("/api/tags", async (_request, reply) => {
+    return reply.send({ tags: listTags(db) });
   });
 
   app.options("/api/jobs", async (request, reply) => {
