@@ -1083,3 +1083,208 @@ describe("buildServer", () => {
     assert.equal(r.json().error, "not found");
   });
 });
+
+describe("media and playback routes", () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+  });
+
+  function makeDoneJobWithFile(harness: ReturnType<typeof makeApp>, content: Buffer) {
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-media-"));
+    const channelDir = join(libraryRoot, "Jay E ｜ RoboNuggets", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const filePath = join(channelDir, "Jay E ｜ RoboNuggets - 2026-11-20 - Question？ [abc].mp4");
+    writeFileSync(filePath, content);
+
+    const { job } = enqueue(
+      db,
+      { videoId: "abc", url: "https://youtu.be/abc", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, filePath, new Date("2026-11-23T00:00:00Z"));
+
+    return { job, filePath, libraryRoot };
+  }
+
+  test("GET /api/jobs/:id returns playback, resumeAt, saved and fileExists", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-detail-"));
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const filePath = join(channelDir, "video.mp4");
+    writeFileSync(filePath, "video");
+
+    const { job } = enqueue(
+      db,
+      { videoId: "detail", url: "https://youtu.be/detail", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job.id, filePath, new Date("2026-11-23T00:00:00Z"));
+
+    const r = await harness.app.inject({ method: "GET", url: `/api/jobs/${job.id}` });
+    assert.equal(r.statusCode, 200);
+    const body = r.json();
+    assert.equal(body.job.id, job.id);
+    assert.equal(body.job.playback, null);
+    assert.equal(body.job.resumeAt, 0);
+    assert.equal(body.job.saved, null);
+    assert.equal(body.job.fileExists, true);
+
+    const notFound = await harness.app.inject({ method: "GET", url: "/api/jobs/999" });
+    assert.equal(notFound.statusCode, 404);
+    assert.equal(notFound.json().error, "not found");
+
+    const badId = await harness.app.inject({ method: "GET", url: "/api/jobs/abc" });
+    assert.equal(badId.statusCode, 404);
+    assert.equal(badId.json().error, "not found");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("GET /api/jobs includes playback for each job", async () => {
+    const harness = makeApp(db);
+    const { job } = enqueue(
+      db,
+      { videoId: "playback-list", url: "https://youtu.be/playback-list", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+
+    await harness.app.inject({
+      method: "PUT",
+      url: `/api/jobs/${job.id}/playback`,
+      payload: { position: 30, duration: 100 },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const r = await harness.app.inject({ method: "GET", url: "/api/jobs" });
+    const item = r.json().find((j: { id: number }) => j.id === job.id);
+    assert.deepStrictEqual(item.playback, { position: 30, duration: 100, watched: false });
+  });
+
+  test("GET /api/jobs/:id/media streams the file with range support", async () => {
+    const harness = makeApp(db);
+    const content = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+    const { job, filePath, libraryRoot } = makeDoneJobWithFile(harness, content);
+
+    const full = await harness.app.inject({ method: "GET", url: `/api/jobs/${job.id}/media` });
+    assert.equal(full.statusCode, 200);
+    assert.equal(full.headers["content-length"], "1000");
+    assert.equal(full.headers["accept-ranges"], "bytes");
+    assert.equal(full.headers["content-type"], "video/mp4");
+    assert.ok(full.rawPayload.equals(content));
+
+    const partial = await harness.app.inject({
+      method: "GET",
+      url: `/api/jobs/${job.id}/media`,
+      headers: { range: "bytes=100-199" },
+    });
+    assert.equal(partial.statusCode, 206);
+    assert.equal(partial.headers["content-length"], "100");
+    assert.equal(partial.headers["content-range"], "bytes 100-199/1000");
+    assert.ok(partial.rawPayload.equals(content.slice(100, 200)));
+
+    const unsatisfiable = await harness.app.inject({
+      method: "GET",
+      url: `/api/jobs/${job.id}/media`,
+      headers: { range: "bytes=2000-" },
+    });
+    assert.equal(unsatisfiable.statusCode, 416);
+    assert.equal(unsatisfiable.headers["content-range"], "bytes */1000");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("GET /api/jobs/:id/media returns file not found when the file is missing", async () => {
+    const harness = makeApp(db);
+    const content = Buffer.from("video");
+    const { job, filePath, libraryRoot } = makeDoneJobWithFile(harness, content);
+    rmSync(filePath, { force: true });
+
+    const r = await harness.app.inject({ method: "GET", url: `/api/jobs/${job.id}/media` });
+    assert.equal(r.statusCode, 404);
+    assert.equal(r.json().error, "file not found");
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("PUT /api/jobs/:id/playback records progress and GET exposes resumeAt", async () => {
+    const harness = makeApp(db);
+    const { job } = enqueue(
+      db,
+      { videoId: "playback", url: "https://youtu.be/playback", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+
+    const put = await harness.app.inject({
+      method: "PUT",
+      url: `/api/jobs/${job.id}/playback`,
+      payload: { position: 60, duration: 100 },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(put.statusCode, 200);
+    assert.deepStrictEqual(put.json().playback, {
+      jobId: job.id,
+      position: 60,
+      duration: 100,
+      watched: false,
+      updatedAt: put.json().playback.updatedAt,
+    });
+
+    const detail = await harness.app.inject({ method: "GET", url: `/api/jobs/${job.id}` });
+    assert.equal(detail.json().job.resumeAt, 57);
+
+    const invalid = await harness.app.inject({
+      method: "PUT",
+      url: `/api/jobs/${job.id}/playback`,
+      payload: { position: "x", duration: 100 },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(invalid.statusCode, 400);
+    assert.equal(invalid.json().error, "invalid playback");
+  });
+
+  test("PUT /api/jobs/:id/playback rejects non-loopback requests", async () => {
+    const harness = makeApp(db);
+    const { job } = enqueue(
+      db,
+      { videoId: "playback-forbidden", url: "https://youtu.be/playback-forbidden", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+
+    const r = await harness.app.inject({
+      method: "PUT",
+      url: `/api/jobs/${job.id}/playback`,
+      payload: { position: 10, duration: 100 },
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+  });
+
+  test("GET /api/continue-watching filters out missing files", async () => {
+    const harness = makeApp(db);
+    const content = Buffer.from("video");
+    const { job, filePath, libraryRoot } = makeDoneJobWithFile(harness, content);
+
+    await harness.app.inject({
+      method: "PUT",
+      url: `/api/jobs/${job.id}/playback`,
+      payload: { position: 60, duration: 100 },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/continue-watching" });
+    assert.equal(list.statusCode, 200);
+    assert.equal(list.json().items.length, 1);
+    assert.equal(list.json().items[0].jobId, job.id);
+
+    rmSync(filePath, { force: true });
+
+    const empty = await harness.app.inject({ method: "GET", url: "/api/continue-watching" });
+    assert.equal(empty.json().items.length, 0);
+
+    rmSync(libraryRoot, { recursive: true, force: true });
+  });
+});

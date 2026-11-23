@@ -3,6 +3,7 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { XMLParser } from "fast-xml-parser";
 import type { DatabaseSync } from "node:sqlite";
+import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import {
   deleteSaved,
@@ -15,6 +16,15 @@ import {
   updateSaved,
   type SavedRow,
 } from "./store/saved.ts";
+import {
+  getPlayback,
+  listContinueWatching,
+  listPlayback,
+  recordPlayback,
+  resumePosition,
+  type Playback,
+} from "./store/playback.ts";
+import { parseRange, contentTypeFor } from "./http/range.ts";
 import { ensureSavedPoster, FileMoveError, moveWithThumbnail, savedTargetPath } from "./library/saved-files.ts";
 import type { FetchText } from "./youtube/feed.ts";
 import { channelFeedUrl, HttpError } from "./youtube/feed.ts";
@@ -94,6 +104,11 @@ async function fileExists(path: string | null): Promise<boolean> {
   }
 }
 
+function playbackPayload(p: Playback | null): { position: number; duration: number; watched: boolean } | null {
+  if (!p) return null;
+  return { position: p.position, duration: p.duration, watched: p.watched };
+}
+
 function savedIdsByJobId(db: DatabaseSync): Map<number, number> {
   const rows = db.prepare("SELECT id, job_id FROM saved").all() as { id: number; job_id: number }[];
   const map = new Map<number, number>();
@@ -165,12 +180,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.addHook("onSend", async (_request, reply, payload) => {
     setCors(reply, _request);
     return payload;
-  });
-
-  app.register(fastifyStatic, {
-    root: publicDir,
-    prefix: "/",
-    wildcard: true,
   });
 
   app.get("/api/videos", async (request, reply) => {
@@ -256,9 +265,137 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get("/api/jobs", async (_request, reply) => {
     const savedIds = savedIdsByJobId(db);
+    const playbackMap = listPlayback(db);
     return reply.send(
-      listJobs(db).map((job) => ({ ...job, savedId: savedIds.get(job.id) ?? null })),
+      listJobs(db).map((job) => ({
+        ...job,
+        savedId: savedIds.get(job.id) ?? null,
+        playback: playbackPayload(playbackMap.get(job.id) ?? null),
+      })),
     );
+  });
+
+  app.get("/api/jobs/:id", async (request, reply) => {
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const id = Number(idParam);
+
+    const job = getJob(db, id);
+    if (!job) {
+      return reply.status(404).send({ error: "not found" });
+    }
+
+    const playback = getPlayback(db, id);
+    const saved = getSavedByJobId(db, id);
+
+    return reply.send({
+      job: {
+        ...job,
+        playback: playbackPayload(playback),
+        resumeAt: resumePosition(playback),
+        saved: saved ? { id: saved.id, tags: saved.tags, comment: saved.comment } : null,
+        fileExists: await fileExists(job.filePath),
+      },
+    });
+  });
+
+  app.get("/api/jobs/:id/media", async (request, reply) => {
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const id = Number(idParam);
+
+    const job = getJob(db, id);
+    if (!job) {
+      return reply.status(404).send({ error: "not found" });
+    }
+
+    const path = job.filePath;
+    if (!path || !(await fileExists(path))) {
+      return reply.status(404).send({ error: "file not found" });
+    }
+
+    const { size } = await stat(path);
+    const range = parseRange(request.headers.range, size);
+    const type = contentTypeFor(path);
+
+    reply.header("accept-ranges", "bytes");
+    reply.header("content-type", type);
+
+    if (range.kind === "full") {
+      reply.header("content-length", String(size));
+      return reply.status(200).send(createReadStream(path));
+    }
+
+    if (range.kind === "unsatisfiable") {
+      reply.header("content-range", `bytes */${size}`);
+      return reply.status(416).send();
+    }
+
+    const { start, end } = range;
+    const length = end - start + 1;
+    reply.header("content-length", String(length));
+    reply.header("content-range", `bytes ${start}-${end}/${size}`);
+    return reply.status(206).send(createReadStream(path, { start, end }));
+  });
+
+  app.put("/api/jobs/:id/playback", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const id = Number(idParam);
+
+    const job = getJob(db, id);
+    if (!job) {
+      return reply.status(404).send({ error: "not found" });
+    }
+
+    const body = asObject(request.body);
+    if (
+      !body ||
+      typeof body.position !== "number" ||
+      typeof body.duration !== "number" ||
+      !Number.isFinite(body.position) ||
+      !Number.isFinite(body.duration) ||
+      body.position < 0 ||
+      body.duration < 0
+    ) {
+      return reply.status(400).send({ error: "invalid playback" });
+    }
+
+    const ended = body.ended === true;
+
+    try {
+      const playback = recordPlayback(
+        db,
+        id,
+        { position: body.position, duration: body.duration, ended },
+        now(),
+      );
+      return reply.send({ playback });
+    } catch (err) {
+      if (err instanceof RangeError) {
+        return reply.status(400).send({ error: "invalid playback" });
+      }
+      throw err;
+    }
+  });
+
+  app.get("/api/continue-watching", async (_request, reply) => {
+    const rows = listContinueWatching(db);
+    const withExists = await Promise.all(
+      rows.map(async (row) => ({ row, exists: await fileExists(row.filePath) })),
+    );
+    return reply.send({ items: withExists.filter(({ exists }) => exists).map(({ row }) => row) });
   });
 
   app.post("/api/jobs/:id/retry", async (request, reply) => {
@@ -640,6 +777,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     reply.header("access-control-allow-methods", "GET, POST, OPTIONS");
     reply.header("access-control-allow-headers", "Content-Type");
     return reply.status(204).send();
+  });
+
+  app.register(fastifyStatic, {
+    root: publicDir,
+    prefix: "/",
+    wildcard: true,
   });
 
   return app;
