@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { DatabaseSync } from "node:sqlite";
+import { openDb } from "../db.ts";
+import { updateSettings } from "../settings.ts";
+import { addChannel } from "../store/channels.ts";
+import { enqueue, getJob, markDownloading, retryJob } from "../store/jobs.ts";
+import { upsertFeedEntry } from "../store/videos.ts";
+import type { FeedEntry } from "../youtube/feed.ts";
+import { startWorker } from "./worker.ts";
+import type { RunYtDlp } from "./ytdlp.ts";
+
+const NOW = new Date("2026-11-23T00:00:00Z");
+
+function freshDb(): DatabaseSync {
+  return openDb(":memory:");
+}
+
+function waitFor(db: DatabaseSync, predicate: () => boolean, timeout = 2000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const check = () => {
+      if (predicate()) {
+        resolve();
+        return;
+      }
+      if (Date.now() - start > timeout) {
+        reject(new Error("timeout waiting for condition"));
+        return;
+      }
+      setTimeout(check, 10);
+    };
+    check();
+  });
+}
+
+function makeRun(
+  calls: { code: number; lines: string[]; stderrTail: string[] }[],
+): { run: RunYtDlp; callsMade: () => number } {
+  let index = 0;
+  const run: RunYtDlp = async (_args, onLine) => {
+    const current = index;
+    index += 1;
+    const spec = calls[current];
+    if (spec === undefined) {
+      throw new Error("unexpected run call");
+    }
+    await Promise.resolve();
+    for (const line of spec.lines) {
+      onLine(line);
+    }
+    return { code: spec.code, stderrTail: spec.stderrTail };
+  };
+  return {
+    run,
+    callsMade: () => index,
+  };
+}
+
+test("startup resets interrupted jobs", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+  markDownloading(db, job.id, NOW);
+
+  const { run } = makeRun([
+    {
+      code: 0,
+      lines: ["MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4"],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  assert.equal(getJob(db, job.id)?.filePath, "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4");
+  worker.stop();
+});
+
+test("pauses and writes nothing when library root unavailable", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  const { run, callsMade } = makeRun([]);
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => false,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(worker.status().paused, "library root not available");
+  assert.equal(callsMade(), 0);
+  assert.equal(getJob(db, job.id)?.status, "pending");
+  worker.stop();
+});
+
+test("success marks done with file path and writes poster", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  addChannel(
+    db,
+    {
+      id: "UC1",
+      title: "Channel One",
+      url: "https://www.youtube.com/channel/UC1",
+      thumbnailUrl: "https://example.com/thumb.jpg",
+    },
+    NOW,
+  );
+  const entry: FeedEntry = {
+    videoId: "v1",
+    channelId: "UC1",
+    title: "Video One",
+    publishedAt: NOW.toISOString(),
+    thumbnailUrl: null,
+    views: 100,
+    isShort: false,
+  };
+  upsertFeedEntry(db, entry, NOW);
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  const posterCalls: { channelDir: string; imageUrl: string }[] = [];
+  const { run } = makeRun([
+    {
+      code: 0,
+      lines: [
+        "MIYUTU_PROGRESS  12.3%",
+        "MIYUTU_FILE /Lib/Channel One/Season 2026/Channel One - 2026-11-23 - Video One [v1].mp4",
+      ],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async (channelDir, imageUrl) => {
+      posterCalls.push({ channelDir, imageUrl });
+    },
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  assert.equal(
+    getJob(db, job.id)?.filePath,
+    "/Lib/Channel One/Season 2026/Channel One - 2026-11-23 - Video One [v1].mp4",
+  );
+  assert.equal(getJob(db, job.id)?.progress, 100);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(posterCalls.length, 1);
+  assert.equal(posterCalls[0].channelDir, "/Lib/Channel One");
+  assert.equal(posterCalls[0].imageUrl, "https://example.com/thumb.jpg");
+  worker.stop();
+});
+
+test("failure stores stderr tail; retry returns to pending and worker processes it again", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  const { run, callsMade } = makeRun([
+    {
+      code: 1,
+      lines: [],
+      stderrTail: ["ERROR: Sign in to confirm you are not a bot"],
+    },
+    {
+      code: 0,
+      lines: ["MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4"],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "failed");
+  const failed = getJob(db, job.id);
+  assert.match(failed?.error ?? "", /Sign in/);
+
+  retryJob(db, job.id, NOW);
+  worker.kick();
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  assert.equal(callsMade(), 2);
+  assert.equal(getJob(db, job.id)?.filePath, "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4");
+  worker.stop();
+});
+
+test("stop while isWritableDir is pending keeps the job pending and never calls run", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  let resolveCheck: (value: boolean) => void = () => {};
+  const checkPromise = new Promise<boolean>((resolve) => {
+    resolveCheck = resolve;
+  });
+
+  const { run, callsMade } = makeRun([]);
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => checkPromise,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await new Promise((r) => setTimeout(r, 0));
+  worker.stop();
+  resolveCheck(true);
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(callsMade(), 0);
+  assert.equal(getJob(db, job.id)?.status, "pending");
+});
