@@ -20,6 +20,8 @@ export function buildYtDlpArgs(
   const format = `bv*[height<=${height}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${height}]+ba/b[height<=${height}]`;
   return [
     "--newline",
+    // --print (below) implies --quiet, which hides progress unless forced.
+    "--progress",
     "--no-playlist",
     // Let yt-dlp fetch its JS challenge solver (run with deno). Without it,
     // accounts in YouTube's SABR-only experiment get "Only images are available".

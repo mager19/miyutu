@@ -10,6 +10,12 @@ import {
   parseProgressLine,
 } from "./ytdlp.ts";
 
+test("buildYtDlpArgs forces progress output, which --print would otherwise silence", () => {
+  const a = buildYtDlpArgs({ url: "https://youtu.be/x" }, { libraryRoot: "/Lib", maxHeight: 1080, cookiesBrowser: "none" });
+  assert.ok(a.includes("--print"));
+  assert.ok(a.includes("--progress"), "missing --progress: yt-dlp hides progress when --print is used");
+});
+
 test("buildYtDlpArgs enables the remote JS challenge solver (needed for SABR-only accounts)", () => {
   const a = buildYtDlpArgs({ url: "https://youtu.be/x" }, { libraryRoot: "/Lib", maxHeight: 1080, cookiesBrowser: "brave" });
   const i = a.indexOf("--remote-components");
