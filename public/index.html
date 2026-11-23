@@ -69,6 +69,13 @@
 
         <div class="videos-layout" id="videos-layout">
           <div class="videos-main">
+            <section class="block" id="continue-block" aria-labelledby="continue-heading" hidden>
+              <header class="block-head">
+                <h2 id="continue-heading">Continuar viendo</h2>
+              </header>
+              <div id="continue-list" class="continue-grid"></div>
+            </section>
+
             <section class="block" id="featured-block" aria-labelledby="featured-heading" hidden>
               <header class="block-head">
                 <h2 id="featured-heading">Destacados</h2>
@@ -157,6 +164,22 @@
         <p id="saved-message" class="message" role="status" hidden></p>
         <div id="saved-grid" class="saved-grid"></div>
         <p id="saved-empty" class="empty" hidden>Aún no hay videos guardados.</p>
+      </section>
+
+      <!-- The built-in player lives at #watch/<jobId>: no nav tab, the previous
+           tab keeps its highlight. -->
+      <section id="view-watch" class="view" hidden>
+        <div class="watch-head">
+          <button type="button" id="watch-back" class="btn btn-quiet">Volver</button>
+        </div>
+        <p id="watch-message" class="message" role="status" hidden></p>
+        <video id="watch-video" controls preload="metadata"></video>
+        <div class="watch-info">
+          <h2 id="watch-title"></h2>
+          <p id="watch-channel" class="meta"></p>
+          <div id="watch-tags" class="tag-row"></div>
+          <p id="watch-comment" class="saved-comment"></p>
+        </div>
       </section>
 
       <section id="view-channels" class="view" hidden>

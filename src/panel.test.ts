@@ -339,6 +339,108 @@ describe("panel", () => {
     assert.match(js, /params\.set\("tag"/);
     assert.match(js, /params\.set\("q"/);
   });
+
+  test("watch view has a hidden section with a video player, Volver and saved meta slots", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    const html = r.body;
+    assert.match(html, /<section id="view-watch" class="view" hidden>/);
+    assert.match(html, /<video id="watch-video" controls preload="metadata"><\/video>/);
+    assert.match(html, /id="watch-back"[^>]*>Volver<\/button>/);
+    for (const id of ["watch-message", "watch-title", "watch-channel", "watch-tags", "watch-comment"]) {
+      assert.match(html, new RegExp(`id="${id}"`), `#${id} present`);
+    }
+    // The watch view has no nav tab of its own.
+    const nav = html.match(/<nav class="tabs"[\s\S]*?<\/nav>/);
+    assert.ok(nav && !nav[0].includes("watch"), "no watch tab in the nav");
+  });
+
+  test("watch route: app.js opens #watch/<id>, streams /media and saves /playback", () => {
+    const js = appJs();
+    for (const text of ["#watch/", "/api/jobs/", "/media", "/playback", "keepalive", "Continuar viendo", "Visto", "Volver"]) {
+      assert.ok(js.includes(text), `app.js contains ${text}`);
+    }
+  });
+
+  test("currentHashView and showView handle the parameterized watch hash", () => {
+    const js = appJs();
+    const hash = js.match(/function currentHashView[\s\S]*?\n}/);
+    assert.ok(hash, "currentHashView found");
+    assert.match(hash[0], /watch\\\/\\d\+/);
+    const show = js.match(/function showView[\s\S]*?\n}/);
+    assert.ok(show, "showView found");
+    assert.match(show[0], /watch\\\/\(\\d\+\)\$/);
+    assert.match(show[0], /openWatch\(/);
+    assert.match(show[0], /closeWatch\(\)/);
+    assert.match(show[0], /document\.getElementById\("view-watch"\)/);
+  });
+
+  test("watch view saves progress: interval, pause, ended, pagehide keepalive, resume seek", () => {
+    const js = appJs();
+    assert.match(js, /const SAVE_INTERVAL_MS = 5000;/);
+    assert.match(js, /watchVideo\.addEventListener\("play", startWatchSaveTimer\)/);
+    assert.match(js, /watchVideo\.addEventListener\("pause"/);
+    assert.match(js, /watchVideo\.addEventListener\("ended"/);
+    assert.match(js, /if \(ended\) payload\.ended = true;/);
+    assert.match(js, /window\.addEventListener\("pagehide"/);
+    assert.match(js, /clearInterval\(watchSaveTimer\)/);
+    assert.match(js, /keepalive: true/);
+    assert.match(js, /watchVideo\.addEventListener\("loadedmetadata"/);
+    assert.match(js, /watchResumeAt = job\.resumeAt;/);
+    assert.match(js, /if \(watchResumeAt > 0\) watchVideo\.currentTime = watchResumeAt;/);
+    // Media errors surface through the <video> error event.
+    assert.match(js, /watchVideo\.addEventListener\("error"/);
+  });
+
+  test("Ver buttons open the watch view from Descargas, Guardados and Videos", () => {
+    const js = appJs();
+    const link = js.match(/function watchLink[\s\S]*?\n}/);
+    assert.ok(link, "watchLink found");
+    assert.match(link[0], /setAttribute\("href", `#watch\/\$\{jobId\}`\)/);
+    const row = js.match(/function jobRow[\s\S]*?\n}/);
+    assert.ok(row, "jobRow found");
+    assert.match(row[0], /watchLink\(job\.id/);
+    const card = js.match(/function savedCard[\s\S]*?\n}/);
+    assert.ok(card, "savedCard found");
+    assert.match(card[0], /watchLink\(item\.jobId/);
+    for (const name of ["videoCard", "featuredCard"]) {
+      const fn = js.match(new RegExp(`function ${name}[\\s\\S]*?\\n}`));
+      assert.ok(fn, `${name} found`);
+      assert.match(fn[0], /job\.status === "done"/);
+      assert.match(fn[0], /watchLink\(job\.id/);
+    }
+  });
+
+  test("cards with playback data show a progress bar or a Visto badge", () => {
+    const js = appJs();
+    const fn = js.match(/function playbackIndicator[\s\S]*?\n}/);
+    assert.ok(fn, "playbackIndicator found");
+    assert.match(fn[0], /"Visto"/);
+    assert.match(fn[0], /formatTime\(playback\.position\)/);
+    assert.match(fn[0], /formatTime\(playback\.duration\)/);
+    // Job, video and saved cards render it whenever the API has playback data.
+    assert.match(js, /playbackIndicator\(job\.playback\)/);
+    assert.match(js, /playbackIndicator\(job\?\.playback\)/);
+    assert.match(js, /playbackIndicator\(playback\)/);
+  });
+
+  test("Continuar viendo sits above Destacados and is driven by /api/continue-watching", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    const html = r.body;
+    assert.ok(html.indexOf('id="view-videos"') < html.indexOf('id="continue-block"'), "row inside Videos");
+    assert.ok(html.indexOf('id="continue-block"') < html.indexOf('id="featured-block"'), "row before Destacados");
+    assert.match(html, />Continuar viendo<\/h2>/);
+    assert.match(html, /id="continue-list"/);
+    const js = appJs();
+    assert.match(js, /api\("\/api\/continue-watching"\)/);
+    assert.match(js, /continueBlock\.hidden = /);
+    const card = js.match(/function continueCard[\s\S]*?\n}/);
+    assert.ok(card, "continueCard found");
+    assert.match(card[0], /thumbNode\(ytThumbUrl\(item\.videoId\)\)/);
+    assert.match(card[0], /item\.channelTitle/);
+    assert.match(card[0], /playbackIndicator\(/);
+  });
 });
 
 test("settings form has the 'mark as watched on YouTube' switch wired to markWatched", () => {
