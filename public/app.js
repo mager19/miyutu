@@ -20,6 +20,24 @@ function el(tag, className, text) {
   return node;
 }
 
+// The server answers in English; known messages are shown in Spanish and
+// anything else is shown as-is.
+const SERVER_MESSAGES = [
+  ["Settings can only be changed from this Mac", "La configuración solo se puede cambiar desde este Mac"],
+  ["Not a YouTube video URL", "No es una URL de video de YouTube"],
+  ["Not a YouTube channel URL", "No es una URL de canal de YouTube"],
+  ["library root not set", "no hay carpeta de biblioteca configurada"],
+  ["library root not available", "la carpeta de la biblioteca no está disponible"],
+  ["url is required", "La URL es obligatoria"],
+];
+
+function translateError(message) {
+  if (typeof message !== "string") return message;
+  let out = message;
+  for (const [en, es] of SERVER_MESSAGES) out = out.split(en).join(es);
+  return out;
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, options);
   const raw = await res.text();
@@ -28,8 +46,8 @@ async function api(path, options = {}) {
     try { body = JSON.parse(raw); } catch { body = raw; }
   }
   if (!res.ok) {
-    const message = (body && typeof body === "object" && body.error) || `Request failed (${res.status})`;
-    const err = new Error(message);
+    const message = (body && typeof body === "object" && body.error) || `La solicitud falló (${res.status})`;
+    const err = new Error(translateError(message));
     err.status = res.status;
     throw err;
   }
@@ -56,23 +74,34 @@ function clearMessage(node) {
 
 function timeAgo(iso) {
   const ms = Date.now() - new Date(iso).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return "just now";
+  if (!Number.isFinite(ms) || ms < 0) return "hace un momento";
   const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return "hace un momento";
+  if (minutes < 60) return `hace ${minutes} min`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
+  if (hours < 24) return `hace ${hours} h`;
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${days} d ago`;
+  if (days < 30) return `hace ${days} d`;
   const months = Math.floor(days / 30);
-  return `${months} mo ago`;
+  return months === 1 ? "hace 1 mes" : `hace ${months} meses`;
+}
+
+const decimal = (n) => n.toFixed(1).replace(".", ",");
+
+function formatViews(views) {
+  if (views >= 1_000_000) return `${decimal(views / 1_000_000)} M vistas`;
+  if (views >= 1_000) return `${decimal(views / 1_000)} mil vistas`;
+  return views === 1 ? "1 vista" : `${views} vistas`;
 }
 
 // Thumbnail <img> only from an https:// URL; otherwise a neutral placeholder.
+// No Referer: Google image hosts (yt3.googleusercontent.com) refuse
+// hotlinked requests that carry a foreign Referer.
 function thumbNode(raw, className) {
   const src = safeHttpsUrl(raw);
   if (!src) return el("span", className ? `${className} thumb-placeholder` : "thumb-placeholder");
   const img = document.createElement("img");
+  img.referrerPolicy = "no-referrer";
   img.src = src;
   img.alt = "";
   img.loading = "lazy";
@@ -102,12 +131,6 @@ function trendIcon() {
   return svg;
 }
 
-function formatViews(views) {
-  if (views >= 1_000_000) return `${(views / 1_000_000).toFixed(1)}M views`;
-  if (views >= 1_000) return `${(views / 1_000).toFixed(1)}k views`;
-  return `${views} views`;
-}
-
 // ---------------------------------------------------------------- routing
 
 const VIEWS = ["videos", "queue", "channels", "settings"];
@@ -125,6 +148,8 @@ function showView(name) {
   }
   for (const tab of document.querySelectorAll("#tabs a")) {
     tab.classList.toggle("active", tab.dataset.view === name);
+    if (tab.dataset.view === name) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
   }
   if (name === "videos") loadVideos().catch(() => {});
   if (name === "queue") {
@@ -162,7 +187,7 @@ const videosEmpty = document.getElementById("videos-empty");
 async function loadChannelsSelect() {
   const channels = await api("/api/channels");
   const previous = filterChannel.value;
-  const option = el("option", null, "All channels");
+  const option = el("option", null, "Todos los canales");
   option.value = "";
   filterChannel.replaceChildren(option);
   for (const channel of channels) {
@@ -175,21 +200,23 @@ async function loadChannelsSelect() {
 
 function ratioLabel(ratio) {
   if (ratio === null || ratio === undefined) return "—";
-  return `${ratio}× usual`;
+  return `${String(ratio).replace(".", ",")}× lo usual`;
 }
 
-function downloadButton(video, job) {
+// The same button and states serve the Videos and Channels views; `onChange`
+// reloads whichever view owns it and `messageNode` shows its errors.
+function downloadButton(video, job, { onChange = () => loadVideos().catch(() => {}), messageNode = videosMessage } = {}) {
   const button = el("button", "btn btn-download");
-  const refresh = () => loadVideos().catch(() => {});
+  button.type = "button";
   if (!job) {
-    button.textContent = "Download";
+    button.textContent = "Descargar";
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
         await postJson("/api/jobs", { url: ytWatchUrl(video.id), source: "panel" });
-        refresh();
+        onChange();
       } catch (err) {
-        showMessage(videosMessage, err.message);
+        showMessage(messageNode, err.message);
         button.disabled = false;
       }
     });
@@ -197,31 +224,31 @@ function downloadButton(video, job) {
   }
   switch (job.status) {
     case "pending":
-      button.textContent = "Queued";
+      button.textContent = "En cola";
       button.classList.add("is-queued");
       button.disabled = true;
       break;
     case "downloading":
-      button.textContent = `Downloading ${Math.round(job.progress)}%`;
+      button.textContent = `Descargando ${Math.round(job.progress)} %`;
       button.classList.add("is-downloading");
       button.style.setProperty("--progress", `${Math.round(job.progress)}%`);
       button.disabled = true;
       break;
     case "done":
-      button.textContent = "Downloaded";
+      button.textContent = "Descargado";
       button.classList.add("is-done");
       button.disabled = true;
       break;
     case "failed":
-      button.textContent = "Failed – retry";
+      button.textContent = "Falló – reintentar";
       button.classList.add("is-failed");
       button.addEventListener("click", async () => {
         button.disabled = true;
         try {
           await postJson(`/api/jobs/${job.id}/retry`, {});
-          refresh();
+          onChange();
         } catch (err) {
-          showMessage(videosMessage, err.message);
+          showMessage(messageNode, err.message);
           button.disabled = false;
         }
       });
@@ -268,7 +295,7 @@ function featuredCard(video, job) {
   head.append(title);
   head.append(el("span", "card-age", timeAgo(video.publishedAt)));
   body.append(head);
-  body.append(metaLine("meta", [video.channelTitle ?? "Unknown channel", formatViews(video.views)], video.isShort));
+  body.append(metaLine("meta", [video.channelTitle ?? "Canal desconocido", formatViews(video.views)], video.isShort));
 
   const foot = el("div", "card-foot");
   foot.append(downloadButton(video, job));
@@ -288,7 +315,7 @@ function videoCard(video, job) {
   link.append(thumbNode(video.thumbnailUrl));
   const overlay = el("span", "tile-overlay");
   overlay.append(el("span", "title", video.title));
-  overlay.append(metaLine("meta", [video.channelTitle ?? "Unknown channel", timeAgo(video.publishedAt), formatViews(video.views)], video.isShort));
+  overlay.append(metaLine("meta", [video.channelTitle ?? "Canal desconocido", timeAgo(video.publishedAt), formatViews(video.views)], video.isShort));
   link.append(overlay);
   card.append(link);
 
@@ -317,17 +344,17 @@ function renderSide(jobs, videosById) {
     const fill = el("div", "progress-fill");
     fill.style.width = `${pct}%`;
     bar.append(fill);
-    row.append(bar, el("span", "now-pct", `${pct}%`));
+    row.append(bar, el("span", "now-pct", `${pct} %`));
     box.append(row);
     if (current.channelTitle) box.append(el("p", "meta", current.channelTitle));
     nowDownloading.replaceChildren(box);
   } else {
-    nowDownloading.replaceChildren(el("p", "side-empty", "Nothing downloading."));
+    nowDownloading.replaceChildren(el("p", "side-empty", "No hay descargas en curso."));
   }
 
   const waiting = jobs.filter((job) => job.status === "pending" || job.status === "failed").slice(0, 6);
   if (waiting.length === 0) {
-    sideQueue.replaceChildren(el("li", "side-empty", "The queue is empty."));
+    sideQueue.replaceChildren(el("li", "side-empty", "La cola está vacía."));
     return;
   }
   sideQueue.replaceChildren(...waiting.map((job) => {
@@ -339,7 +366,7 @@ function renderSide(jobs, videosById) {
     text.append(el("span", "compact-title", jobTitle(job, videosById)));
     const parts = [];
     if (job.channelTitle) parts.push(job.channelTitle);
-    parts.push(job.status === "failed" ? "Failed" : `Added ${timeAgo(job.createdAt)}`);
+    parts.push(job.status === "failed" ? "Falló" : `Agregado ${timeAgo(job.createdAt)}`);
     text.append(metaLine("meta" + (job.status === "failed" ? " is-failed" : ""), parts, false));
     item.append(text);
     return item;
@@ -430,8 +457,15 @@ const jobList = document.getElementById("job-list");
 const queueBanner = document.getElementById("queue-banner");
 const queueEmpty = document.getElementById("queue-empty");
 
+const STATUS_LABELS = {
+  pending: "En cola",
+  downloading: "Descargando",
+  done: "Descargado",
+  failed: "Falló",
+};
+
 function statusChip(status) {
-  return el("span", `chip chip-${status}`, status);
+  return el("span", `chip chip-${status}`, STATUS_LABELS[status] ?? status);
 }
 
 function jobRow(job) {
@@ -454,10 +488,11 @@ function jobRow(job) {
   bar.append(fill);
   row.append(bar);
 
-  if (job.error) row.append(el("pre", "job-error", job.error));
+  if (job.error) row.append(el("pre", "job-error", translateError(job.error)));
 
   if (job.status === "failed") {
-    const button = el("button", "btn", "Retry");
+    const button = el("button", "btn", "Reintentar");
+    button.type = "button";
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
@@ -478,7 +513,7 @@ async function loadQueue() {
   try {
     const [jobs, status] = await Promise.all([api("/api/jobs"), api("/api/status")]);
     if (status.downloadsPaused !== null && status.downloadsPaused !== undefined) {
-      queueBanner.textContent = `Downloads paused: ${status.downloadsPaused}`;
+      queueBanner.textContent = `Descargas en pausa: ${translateError(status.downloadsPaused)}`;
       queueBanner.hidden = false;
     } else {
       queueBanner.hidden = true;
@@ -517,26 +552,77 @@ const channelList = document.getElementById("channel-list");
 const channelsMessage = document.getElementById("channels-message");
 const channelsEmpty = document.getElementById("channels-empty");
 
-function channelRow(channel) {
-  const row = el("article", "channel" + (channel.active ? "" : " is-paused"));
+// "Videos per channel" preference (3 / 6 / 9), remembered per browser.
+const PER_CHANNEL_KEY = "miyutu.videosPerChannel";
+const PER_CHANNEL_CHOICES = ["3", "6", "9"];
 
+function readPerChannel() {
+  try {
+    const stored = localStorage.getItem(PER_CHANNEL_KEY);
+    if (PER_CHANNEL_CHOICES.includes(stored)) return stored;
+  } catch {
+    // Storage unavailable (private mode, blocked): fall back to the default.
+  }
+  return "3";
+}
+
+function writePerChannel(value) {
+  try {
+    localStorage.setItem(PER_CHANNEL_KEY, value);
+  } catch {
+    // Not persisted; the choice still applies to this page.
+  }
+}
+
+const perChannelRadios = document.querySelectorAll('input[name="videos-per-channel"]');
+const initialPerChannel = readPerChannel();
+for (const radio of perChannelRadios) {
+  radio.checked = radio.value === initialPerChannel;
+  radio.addEventListener("change", () => {
+    writePerChannel(radio.value);
+    loadChannels().catch(() => {});
+  });
+}
+
+function perChannelCount() {
+  const checked = document.querySelector('input[name="videos-per-channel"]:checked');
+  return Number.parseInt(checked ? checked.value : "3", 10);
+}
+
+const reloadChannels = () => loadChannels().catch(() => {});
+
+function miniVideo(video, job) {
+  const item = el("article", "video-card mini-video");
+
+  const link = el("a", "mini-thumb");
+  link.href = ytWatchUrl(video.id);
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  link.append(thumbNode(video.thumbnailUrl));
+  link.append(el("span", "mini-title", video.title));
+  item.append(link);
+
+  item.append(el("p", "meta", timeAgo(video.publishedAt)));
+  item.append(downloadButton(video, job, { onChange: reloadChannels, messageNode: channelsMessage }));
+  return item;
+}
+
+function channelRow(channel, videos, jobByVideo) {
+  const row = el("article", "channel channel-card" + (channel.active ? "" : " is-paused"));
+
+  const head = el("header", "channel-head");
   const link = el("a", "channel-link");
   link.href = ytChannelUrl(channel.id);
   link.target = "_blank";
   link.rel = "noreferrer";
   link.append(thumbNode(channel.thumbnailUrl, "avatar"));
   link.append(el("span", "channel-title", channel.title));
-  row.append(link);
-
-  const info = el("div", "channel-info");
-  if (!channel.active) info.append(el("span", "tag", "Paused"));
-  if (channel.lastError) info.append(el("span", "channel-error", `Last error: ${channel.lastError}`));
-  if (channel.lastPolledAt) info.append(el("span", "channel-polled", `Last checked ${timeAgo(channel.lastPolledAt)}`));
-  row.append(info);
+  head.append(link);
 
   const actions = el("div", "channel-actions");
 
-  const toggle = el("button", "btn btn-quiet", channel.active ? "Pause" : "Resume");
+  const toggle = el("button", "btn btn-quiet", channel.active ? "Pausar" : "Reanudar");
+  toggle.type = "button";
   toggle.addEventListener("click", async () => {
     toggle.disabled = true;
     try {
@@ -545,7 +631,7 @@ function channelRow(channel) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ active: !channel.active }),
       });
-      loadChannels().catch(() => {});
+      reloadChannels();
     } catch (err) {
       showMessage(channelsMessage, err.message);
       toggle.disabled = false;
@@ -553,29 +639,57 @@ function channelRow(channel) {
   });
   actions.append(toggle);
 
-  const remove = el("button", "btn btn-danger", "Remove");
+  const remove = el("button", "btn btn-danger", "Quitar");
+  remove.type = "button";
   remove.addEventListener("click", async () => {
-    if (!confirm(`Remove channel "${channel.title}" and its videos?`)) return;
+    if (!confirm(`¿Quitar el canal "${channel.title}" y sus videos?`)) return;
     remove.disabled = true;
     try {
       await api(`/api/channels/${encodeURIComponent(channel.id)}`, { method: "DELETE" });
-      loadChannels().catch(() => {});
+      reloadChannels();
     } catch (err) {
       showMessage(channelsMessage, err.message);
       remove.disabled = false;
     }
   });
   actions.append(remove);
+  head.append(actions);
+  row.append(head);
 
-  row.append(actions);
+  const info = el("div", "channel-info");
+  if (!channel.active) info.append(el("span", "tag", "En pausa"));
+  if (channel.lastError) info.append(el("span", "channel-error", `Último error: ${translateError(channel.lastError)}`));
+  if (channel.lastPolledAt) info.append(el("span", "channel-polled", `Revisado ${timeAgo(channel.lastPolledAt)}`));
+  row.append(info);
+
+  if (videos.length > 0) {
+    const grid = el("div", "channel-videos");
+    grid.append(...videos.map((video) => miniVideo(video, jobByVideo.get(video.id))));
+    row.append(grid);
+  } else {
+    row.append(el("p", "channel-novideos", "Sin videos en los últimos 90 días."));
+  }
   return row;
 }
 
 async function loadChannels() {
   clearMessage(channelsMessage);
   try {
-    const channels = await api("/api/channels");
-    channelList.replaceChildren(...channels.map(channelRow));
+    // One videos call for all channels, grouped client-side (newest first).
+    const [channels, videos, jobs] = await Promise.all([
+      api("/api/channels"),
+      api("/api/videos?days=90&sort=newest"),
+      api("/api/jobs"),
+    ]);
+    const limit = perChannelCount();
+    const byChannel = new Map();
+    for (const video of videos) {
+      const list = byChannel.get(video.channelId) ?? [];
+      if (list.length < limit) list.push(video);
+      byChannel.set(video.channelId, list);
+    }
+    const jobByVideo = new Map(jobs.map((job) => [job.videoId, job]));
+    channelList.replaceChildren(...channels.map((channel) => channelRow(channel, byChannel.get(channel.id) ?? [], jobByVideo)));
     channelsEmpty.hidden = channels.length > 0;
   } catch (err) {
     channelsEmpty.hidden = true;
@@ -591,7 +705,7 @@ document.getElementById("add-channel-form").addEventListener("submit", async (ev
   try {
     await postJson("/api/channels", { url: input.value.trim() });
     input.value = "";
-    loadChannels().catch(() => {});
+    reloadChannels();
   } catch (err) {
     showMessage(channelsMessage, err.message);
   }
@@ -603,7 +717,7 @@ const importButton = document.getElementById("import-btn");
 
 takeoutFile.addEventListener("change", () => {
   const file = takeoutFile.files[0];
-  takeoutFileName.textContent = file ? file.name : "Takeout CSV";
+  takeoutFileName.textContent = file ? file.name : "CSV de Takeout";
   importButton.disabled = !file;
 });
 
@@ -620,8 +734,8 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
       headers: { "content-type": "text/csv" },
       body: csv,
     });
-    showMessage(channelsMessage, `Imported ${result.added} channel(s), ${result.skipped} already tracked.`);
-    loadChannels().catch(() => {});
+    showMessage(channelsMessage, `Se importaron ${result.added} canal(es); ${result.skipped} ya estaban registrados.`);
+    reloadChannels();
   } catch (err) {
     showMessage(channelsMessage, err.message);
   } finally {
@@ -670,7 +784,7 @@ settingsForm.addEventListener("submit", async (event) => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     });
-    showMessage(settingsMessage, "Settings saved.");
+    showMessage(settingsMessage, "Ajustes guardados.");
   } catch (err) {
     showMessage(settingsMessage, err.message);
   }

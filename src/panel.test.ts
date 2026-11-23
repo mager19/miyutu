@@ -81,11 +81,69 @@ describe("panel", () => {
     }
   });
 
-  test("download button keeps its status labels", () => {
+  test("download button keeps its status labels (in Spanish)", () => {
     const js = appJs();
-    for (const label of ['"Download"', '"Queued"', "`Downloading ${", '"Downloaded"', '"Failed – retry"']) {
+    for (const label of ['"Descargar"', '"En cola"', "`Descargando ${Math.round(job.progress)} %`", '"Descargado"', '"Falló – reintentar"']) {
       assert.ok(js.includes(label), `label ${label} present`);
     }
+  });
+
+  test("panel is in Spanish", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    assert.match(r.body, /<html lang="es">/);
+    for (const text of ["Videos", "Cola", "Canales", "Ajustes", "Todos los canales", "7 días", "Solo destacados",
+      "Ocultar descargados", "Mostrar Shorts", "Más recientes", "Más destacados", "Destacados", "Recientes",
+      "Descargando ahora", "Ver todo", "Videos por canal"]) {
+      assert.ok(r.body.includes(`>${text}<`), `visible text "${text}" present`);
+    }
+    for (const english of [">Queue<", ">Channels<", ">Settings<", ">All channels<", ">Featured only<", ">Save<", ">Add<"]) {
+      assert.ok(!r.body.includes(english), `no English label ${english}`);
+    }
+    const js = appJs();
+    assert.match(js, /`Descargas en pausa: \$\{translateError\(status\.downloadsPaused\)\}`/);
+  });
+
+  test("known server errors are shown in Spanish, unknown ones as-is", () => {
+    const js = appJs();
+    const table = js.match(/const SERVER_MESSAGES = \[[\s\S]*?\n\];/);
+    const fn = js.match(/function translateError[\s\S]*?\n}/);
+    assert.ok(table && fn, "translateError found");
+    const translateError = new Function(`${table[0]}\n${fn[0]}\nreturn translateError;`)() as (m: string) => string;
+    assert.equal(translateError("Settings can only be changed from this Mac"), "La configuración solo se puede cambiar desde este Mac");
+    assert.equal(translateError("Not a YouTube video URL"), "No es una URL de video de YouTube");
+    assert.equal(translateError("Not a YouTube channel URL"), "No es una URL de canal de YouTube");
+    assert.equal(translateError("library root not set"), "no hay carpeta de biblioteca configurada");
+    assert.equal(translateError("library root not available"), "la carpeta de la biblioteca no está disponible");
+    assert.equal(translateError("something else broke"), "something else broke");
+    // Server errors flow through api(), so every view shows the translation.
+    assert.match(js, /new Error\(translateError\(message\)\)/);
+  });
+
+  test("panel images are requested without a Referer", () => {
+    const js = appJs();
+    const thumb = js.match(/function thumbNode[\s\S]*?\n}/);
+    assert.ok(thumb, "thumbNode found");
+    assert.match(thumb[0], /referrerPolicy = "no-referrer"/);
+    // thumbNode is the only place that creates <img> elements.
+    assert.equal(js.match(/createElement\("img"\)/g)?.length, 1);
+  });
+
+  test("channels view offers 3 / 6 / 9 videos per channel, remembered safely", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    for (const n of ["3", "6", "9"]) {
+      assert.match(r.body, new RegExp(`name="videos-per-channel" value="${n}"`));
+    }
+    assert.match(r.body, /name="videos-per-channel" value="3" checked/);
+    const js = appJs();
+    const read = js.match(/function readPerChannel[\s\S]*?\n}/);
+    const write = js.match(/function writePerChannel[\s\S]*?\n}/);
+    assert.ok(read && write, "storage helpers found");
+    assert.match(read[0], /try \{[\s\S]*localStorage\.getItem[\s\S]*\} catch/);
+    assert.match(write[0], /try \{[\s\S]*localStorage\.setItem[\s\S]*\} catch/);
+    // Videos come from the existing endpoint, one call for all channels.
+    assert.match(js, /api\("\/api\/videos\?days=90&sort=newest"\)/);
   });
 
   test("queue retry reloads the queue and polling stops on leave", () => {
