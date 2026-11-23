@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>miYutu options</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 24px;
+        color: #222;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+      input {
+        padding: 6px 8px;
+        width: 8em;
+      }
+      button {
+        margin-left: 8px;
+        padding: 6px 14px;
+      }
+      #status {
+        color: #060;
+        margin-top: 10px;
+        min-height: 1em;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="form">
+      <label for="port">miYutu port</label>
+      <input id="port" name="port" type="number" min="1" max="65535" step="1" />
+      <button type="submit">Save</button>
+      <p id="status" role="status"></p>
+    </form>
+    <script src="options.js"></script>
+  </body>
+</html>

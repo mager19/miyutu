@@ -8,7 +8,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node --test \"src/**/*.test.ts\"",
+    "test": "node --test \"src/**/*.test.ts\" \"extension/**/*.test.mjs\"",
     "typecheck": "tsc",
     "start": "node src/main.ts"
   },
