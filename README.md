@@ -74,6 +74,16 @@ scripts/uninstall-launchd.sh
 
 The server binds `0.0.0.0`, so from any device on the same network you can open `http://<your-mac-ip>:8765` to browse videos and the queue. The LAN URL is printed in the log at startup.
 
+## Chrome extension
+
+The `extension/` folder holds an unpacked Chrome (MV3) extension that queues videos from youtube.com: a **Send to miYutu** context-menu item on video links, and a button next to the title on watch and Shorts pages.
+
+1. Have miYutu running (`npm start`, or the LaunchAgent).
+2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the repo's `extension/` folder.
+3. If miYutu does not run on the default port `8765`, open the extension's details → **Extension options** and set the port.
+
+The extension posts `{ url, source: "extension" }` to `POST /api/jobs` on `http://localhost:<port>` and confirms with a notification: `Added to miYutu: <title>` (queued), `Already in miYutu` (already queued), `miYutu: <error>` (rejected) or `miYutu is not running` (service unreachable).
+
 ## Plex setup
 
 1. In Plex, add a new library of type **TV Shows** pointing at the same folder as miYutu's library root.
@@ -98,7 +108,7 @@ miYutu writes `<Channel>/Season <year>/<Channel> - <date> - <title>.mp4`, which 
 ## Development
 
 ```bash
-npm test           # node --test over src/**/*.test.ts
+npm test           # node --test over src/**/*.test.ts and extension/**/*.test.mjs
 npm run typecheck  # tsc --noEmit
 npm start          # node src/main.ts
 ```
