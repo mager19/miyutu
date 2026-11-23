@@ -156,19 +156,34 @@ let activeView = null;
 
 function currentHashView() {
   const name = location.hash.replace(/^#/, "");
+  // The built-in player lives at the parameterized hash #watch/<jobId>.
+  if (/^watch\/\d+$/.test(name)) return name;
   return VIEWS.includes(name) ? name : "videos";
 }
 
 function showView(name) {
-  activeView = name;
+  const watch = name.match(/^watch\/(\d+)$/);
+  activeView = watch ? "watch" : name;
   stopJobsPoll();
   for (const view of VIEWS) {
-    document.getElementById(`view-${view}`).hidden = view !== name;
+    document.getElementById(`view-${view}`).hidden = view !== activeView;
   }
-  for (const tab of document.querySelectorAll("#tabs a")) {
-    tab.classList.toggle("active", tab.dataset.view === name);
-    if (tab.dataset.view === name) tab.setAttribute("aria-current", "page");
-    else tab.removeAttribute("aria-current");
+  document.getElementById("view-watch").hidden = !watch;
+  // The watch view has no nav tab: the previous tab keeps its highlight.
+  if (!watch) {
+    for (const tab of document.querySelectorAll("#tabs a")) {
+      tab.classList.toggle("active", tab.dataset.view === name);
+      if (tab.dataset.view === name) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
+    }
+  }
+  if (watch) {
+    // Same-job re-entries cannot happen (the hash would not change), so an
+    // open player always belongs to another job and must be closed first.
+    if (watchJobId !== null && watchJobId !== Number(watch[1])) closeWatch();
+    openWatch(Number(watch[1]));
+  } else {
+    closeWatch();
   }
   if (name === "videos") loadVideos().catch(() => {});
   if (name === "queue") {
@@ -191,6 +206,8 @@ const VIEW_LOADERS = {
   channels: () => loadChannels(),
   // Reloading settings would discard unsaved edits, so it is left alone.
   settings: async () => {},
+  // Watching continues untouched; the player reloads its own data.
+  watch: async () => {},
 };
 
 function reloadActiveView() {
@@ -216,6 +233,8 @@ const featuredBlock = document.getElementById("featured-block");
 const featuredCount = document.getElementById("featured-count");
 const latestBlock = document.getElementById("latest-block");
 const latestCount = document.getElementById("latest-count");
+const continueBlock = document.getElementById("continue-block");
+const continueList = document.getElementById("continue-list");
 const nowDownloading = document.getElementById("now-downloading");
 const sideQueue = document.getElementById("side-queue");
 const nowPanel = document.getElementById("now-panel");
@@ -418,7 +437,11 @@ function featuredCard(video, job) {
   body.append(head);
   body.append(metaLine("meta", [video.channelTitle ?? "Canal desconocido", formatViews(video.views)], video.isShort));
 
+  const indicator = playbackIndicator(job?.playback);
+  if (indicator) body.append(indicator);
+
   const foot = el("div", "card-foot");
+  if (job && job.status === "done") foot.append(watchLink(job.id, video.title));
   foot.append(downloadButton(video, job));
   body.append(foot);
   card.append(body);
@@ -440,9 +463,13 @@ function videoCard(video, job) {
   link.append(overlay);
   card.append(link);
 
+  const indicator = playbackIndicator(job?.playback);
+  if (indicator) card.append(indicator);
+
   const foot = el("div", "tile-foot");
   const ratio = ratioLabel(video.ratio);
   if (ratio) foot.append(el("span", "ratio" + (video.featured ? " hot" : ""), ratio));
+  if (job && job.status === "done") foot.append(watchLink(job.id, video.title));
   foot.append(downloadButton(video, job));
   card.append(foot);
   return card;
@@ -516,9 +543,10 @@ async function loadVideos() {
     if (filterHideDownloaded.checked) params.set("hideDownloaded", "true");
     if (filterShorts.checked) params.set("includeShorts", "true");
 
-    const [videos, jobs] = await Promise.all([
+    const [videos, jobs, continueWatching] = await Promise.all([
       api(`/api/videos?${params}`),
       api("/api/jobs"),
+      api("/api/continue-watching"),
     ]);
     const jobByVideo = new Map(jobs.map((job) => [job.videoId, job]));
     const videosById = new Map(videos.map((video) => [video.id, video]));
@@ -532,6 +560,8 @@ async function loadVideos() {
     featuredCount.textContent = countLabel(featured.length);
     latestCount.textContent = countLabel(latest.length);
     videosEmpty.hidden = videos.length > 0;
+    continueList.replaceChildren(...continueWatching.items.map(continueCard));
+    continueBlock.hidden = continueWatching.items.length === 0;
     renderSide(jobs, videosById);
     if (activeView === "videos") {
       renderedVideos = videosById;
@@ -541,8 +571,10 @@ async function loadVideos() {
     videosEmpty.hidden = true;
     featuredBlock.hidden = true;
     latestBlock.hidden = true;
+    continueBlock.hidden = true;
     featuredList.replaceChildren();
     videoList.replaceChildren();
+    continueList.replaceChildren();
     showMessage(videosMessage, err.message, "error");
   } finally {
     setBusy(videosLayout, false);
@@ -630,6 +662,10 @@ function jobRow(job) {
   bar.append(fill);
   row.append(bar);
 
+  // How far the built-in player got, next to the download progress.
+  const indicator = playbackIndicator(job.playback);
+  if (indicator) row.append(indicator);
+
   if (job.error) row.append(el("pre", "job-error", translateError(job.error)));
 
   if (job.status === "failed") {
@@ -649,19 +685,23 @@ function jobRow(job) {
   }
 
   // Done jobs either still need saving (Guardar opens the form) or are already
-  // in Guardados, announced by a badge that links to the saved view.
+  // in Guardados, announced by a badge that links to the saved view. Both sit
+  // next to the Ver button that opens the built-in player.
   if (job.status === "done") {
+    const actions = el("div", "job-actions");
+    actions.append(watchLink(job.id, job.title ?? job.videoId));
     if (job.savedId) {
       const badge = el("a", "saved-badge", "Guardado");
       badge.setAttribute("href", "#saved");
-      row.append(badge);
+      actions.append(badge);
     } else {
       const save = el("button", "btn", "Guardar");
       save.type = "button";
       save.setAttribute("aria-label", `Guardar: ${job.title ?? job.videoId}`);
       save.addEventListener("click", () => openSavedForm("save", job));
-      row.append(save);
+      actions.append(save);
     }
+    row.append(actions);
   }
 
   return row;
@@ -816,8 +856,9 @@ function renderTagFilter(tags) {
   if (tags.includes(previous)) savedTagFilter.value = previous;
 }
 
-// Card for one saved video; `item` is a SavedRow plus `fileExists`.
-function savedCard(item) {
+// Card for one saved video; `item` is a SavedRow plus `fileExists`, and
+// `playback` is the job's playback entry (null when it has none).
+function savedCard(item, playback) {
   const card = el("article", "video-card saved-card");
 
   const media = el("a", "saved-media");
@@ -848,7 +889,13 @@ function savedCard(item) {
   body.append(el("p", "meta card-age", timeAgo(item.savedAt)));
   if (item.fileExists === false) body.append(el("p", "saved-missing", "El archivo ya no existe"));
 
+  const indicator = playbackIndicator(playback);
+  if (indicator) body.append(indicator);
+
   const actions = el("div", "saved-actions");
+
+  // Every saved card can open the built-in player for its job.
+  actions.append(watchLink(item.jobId, item.title ?? item.videoId));
 
   const edit = el("button", "btn btn-quiet", "Editar");
   edit.type = "button";
@@ -905,12 +952,14 @@ async function loadSaved() {
   clearMessage(savedMessage);
   setBusy(savedGrid, true);
   try {
-    const [list, tagList] = await Promise.all([
+    const [list, tagList, jobs] = await Promise.all([
       api(`/api/saved${savedQuery()}`),
       api("/api/tags"),
+      api("/api/jobs"),
     ]);
+    const playbackByJob = new Map(jobs.map((job) => [job.id, job.playback]));
     renderTagFilter(tagList.tags);
-    savedGrid.replaceChildren(...list.saved.map(savedCard));
+    savedGrid.replaceChildren(...list.saved.map((item) => savedCard(item, playbackByJob.get(item.jobId))));
     savedEmpty.hidden = list.saved.length > 0;
   } catch (err) {
     savedEmpty.hidden = true;
@@ -928,6 +977,184 @@ let savedSearchTimer = null;
 savedSearch.addEventListener("input", () => {
   clearTimeout(savedSearchTimer);
   savedSearchTimer = setTimeout(() => loadSaved().catch(() => {}), 250);
+});
+
+// ---------------------------------------------------------------- watch
+
+// The built-in player: #watch/<jobId> streams the downloaded file through
+// /api/jobs/<id>/media and remembers where the viewer left off.
+const watchBack = document.getElementById("watch-back");
+const watchMessage = document.getElementById("watch-message");
+const watchVideo = document.getElementById("watch-video");
+const watchTitle = document.getElementById("watch-title");
+const watchChannel = document.getElementById("watch-channel");
+const watchTags = document.getElementById("watch-tags");
+const watchComment = document.getElementById("watch-comment");
+
+const SAVE_INTERVAL_MS = 5000;
+
+let watchJobId = null; // job id currently open in the player, or null
+let watchResumeAt = 0; // position to seek to once the metadata is known
+let watchSaveTimer = null;
+
+watchBack.setAttribute("aria-label", "Volver a la vista anterior");
+watchBack.addEventListener("click", () => {
+  // The watch view is always entered from somewhere; when there is no history
+  // at all (direct load), the Videos view is the next best home.
+  if (history.length > 1) history.back();
+  else location.hash = "#videos";
+});
+
+// One "Ver" button per card: it opens the built-in player for that job.
+function watchLink(jobId, title) {
+  const link = el("a", "btn btn-watch", "Ver");
+  link.setAttribute("href", `#watch/${jobId}`);
+  link.setAttribute("aria-label", `Ver: ${title}`);
+  return link;
+}
+
+// 65 → "1:05", 3675 → "1:01:15"
+function formatTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const ss = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+// A card with playback data shows how far the viewer got, or a Visto badge
+// once the video counts as watched.
+function playbackIndicator(playback) {
+  if (!playback) return null;
+  const wrap = el("div", "playback-progress");
+  if (playback.watched) {
+    wrap.append(el("span", "watched-badge", "Visto"));
+    return wrap;
+  }
+  if (!(playback.duration > 0) || !(playback.position > 0)) return null;
+  const pct = Math.min(100, Math.round((playback.position / playback.duration) * 100));
+  const fill = el("div", "playback-fill");
+  fill.style.width = `${pct}%`;
+  const bar = el("div", "playback-bar");
+  bar.append(fill);
+  wrap.append(bar, el("span", "playback-time", `${formatTime(playback.position)} / ${formatTime(playback.duration)}`));
+  return wrap;
+}
+
+// One card of the "Continuar viendo" row: thumbnail, title, channel and
+// progress; the whole card opens the built-in player.
+function continueCard(item) {
+  const card = el("a", "video-card continue-card");
+  card.setAttribute("href", `#watch/${item.jobId}`);
+  card.setAttribute("aria-label", `Continuar viendo: ${item.title ?? item.videoId}`);
+
+  const media = el("span", "continue-thumb");
+  media.append(thumbNode(ytThumbUrl(item.videoId)));
+  card.append(media);
+
+  card.append(el("span", "continue-title", item.title ?? item.videoId));
+  card.append(el("span", "meta", item.channelTitle ?? "Canal desconocido"));
+
+  const indicator = playbackIndicator(item);
+  if (indicator) card.append(indicator);
+  return card;
+}
+
+function stopWatchSaveTimer() {
+  if (watchSaveTimer !== null) {
+    clearInterval(watchSaveTimer);
+    watchSaveTimer = null;
+  }
+}
+
+function startWatchSaveTimer() {
+  if (watchSaveTimer === null) {
+    watchSaveTimer = setInterval(() => reportWatchProgress(), SAVE_INTERVAL_MS);
+  }
+}
+
+// Best-effort progress report: transient failures are skipped and the next
+// tick (or the next pause) sends fresher data anyway.
+function reportWatchProgress({ ended = false, keepalive = false } = {}) {
+  const id = watchJobId;
+  if (id === null) return;
+  const duration = watchVideo.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return; // no metadata yet
+  const payload = { position: watchVideo.currentTime, duration };
+  if (ended) payload.ended = true;
+  api(`/api/jobs/${id}/playback`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+    ...(keepalive ? { keepalive: true } : {}),
+  }).catch(() => {});
+}
+
+async function openWatch(jobId) {
+  watchJobId = jobId;
+  stopWatchSaveTimer();
+  clearMessage(watchMessage);
+  watchTitle.textContent = "";
+  watchChannel.textContent = "";
+  watchTags.replaceChildren();
+  watchComment.textContent = "";
+  watchResumeAt = 0;
+  try {
+    const { job } = await api(`/api/jobs/${jobId}`);
+    if (watchJobId !== jobId) return; // the viewer moved on while loading
+    watchTitle.textContent = job.title ?? job.videoId;
+    watchChannel.textContent = job.channelTitle ?? "Canal desconocido";
+    watchTags.replaceChildren(...(job.saved ? job.saved.tags.map((tag) => el("span", "tag", tag)) : []));
+    watchComment.textContent = job.saved?.comment ?? "";
+    if (!job.fileExists) {
+      showMessage(watchMessage, "El archivo ya no existe", "error");
+      return;
+    }
+    watchResumeAt = job.resumeAt;
+    watchVideo.src = `/api/jobs/${jobId}/media`;
+  } catch (err) {
+    if (watchJobId !== jobId) return;
+    showMessage(watchMessage, err.message, "error");
+  }
+}
+
+function closeWatch() {
+  if (watchJobId === null) return;
+  stopWatchSaveTimer();
+  // The video element still carries the media: save the exact position.
+  reportWatchProgress({ keepalive: true });
+  watchJobId = null;
+  watchResumeAt = 0;
+  watchVideo.pause();
+  watchVideo.removeAttribute("src");
+  watchVideo.load();
+}
+
+watchVideo.addEventListener("play", startWatchSaveTimer);
+
+watchVideo.addEventListener("pause", () => {
+  stopWatchSaveTimer();
+  if (watchJobId !== null) reportWatchProgress();
+});
+
+watchVideo.addEventListener("ended", () => {
+  stopWatchSaveTimer();
+  reportWatchProgress({ ended: true });
+});
+
+// The metadata carries the duration; seek back to the stored position once.
+watchVideo.addEventListener("loadedmetadata", () => {
+  if (watchResumeAt > 0) watchVideo.currentTime = watchResumeAt;
+});
+
+// A missing or unreadable file surfaces as a media error on the <video>.
+watchVideo.addEventListener("error", () => {
+  if (watchJobId !== null) showMessage(watchMessage, "El archivo ya no existe", "error");
+});
+
+// The tab is going away: keepalive lets the PUT outlive the page.
+window.addEventListener("pagehide", () => {
+  if (watchJobId !== null) reportWatchProgress({ keepalive: true });
 });
 
 // ---------------------------------------------------------------- channels
