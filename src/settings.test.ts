@@ -11,7 +11,15 @@ test("defaults", () => {
     inboxPlaylistUrl: null,
     maxHeight: 1080,
     cookiesBrowser: "chrome",
+    markWatched: true,
   });
+});
+
+test("markWatched accepts booleans only", () => {
+  const db = openDb(":memory:");
+  assert.equal(updateSettings(db, { markWatched: false }).markWatched, false);
+  assert.equal(getSettings(db).markWatched, false);
+  assert.throws(() => updateSettings(db, { markWatched: "yes" as unknown as boolean }), SettingsError);
 });
 
 test("update persists and merges", () => {

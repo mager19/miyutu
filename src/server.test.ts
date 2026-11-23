@@ -188,6 +188,15 @@ describe("buildServer", () => {
     assert.equal(valid.statusCode, 200);
     assert.equal(valid.json().featuredThreshold, 2);
 
+    const markWatched = await harness.app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { markWatched: false },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(markWatched.statusCode, 200);
+    assert.equal(markWatched.json().markWatched, false);
+
     const invalid = await harness.app.inject({
       method: "PUT",
       url: "/api/settings",

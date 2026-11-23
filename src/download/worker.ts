@@ -133,7 +133,7 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
 
       if (stopped) break;
 
-      const baseArgs = settings as { libraryRoot: string; maxHeight: number; cookiesBrowser: string };
+      const baseArgs = settings as { libraryRoot: string; maxHeight: number; cookiesBrowser: string; markWatched: boolean };
 
       const attempt = async (cookiesBrowser: string) => {
         let finalPath: string | null = null;

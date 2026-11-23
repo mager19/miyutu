@@ -33,6 +33,7 @@ const ALLOWED_SETTINGS_KEYS: (keyof Settings)[] = [
   "inboxPlaylistUrl",
   "maxHeight",
   "cookiesBrowser",
+  "markWatched",
 ];
 const JOB_SOURCES = new Set<JobSource>(["panel", "url", "extension"]);
 

@@ -245,3 +245,12 @@ describe("panel", () => {
     assert.match(js, /clearInterval\(/);
   });
 });
+
+test("settings form has the 'mark as watched on YouTube' switch wired to markWatched", () => {
+  const html = readFileSync(join(import.meta.dirname, "..", "public", "index.html"), "utf8");
+  assert.match(html, /<input[^>]*type="checkbox"[^>]*id="set-mark-watched"|<input[^>]*id="set-mark-watched"[^>]*type="checkbox"/);
+  assert.match(html, /Marcar como visto en YouTube/);
+  const js = appJs();
+  assert.match(js, /getElementById\("set-mark-watched"\)\.checked = .*markWatched/);
+  assert.match(js, /markWatched: document\.getElementById\("set-mark-watched"\)\.checked/);
+});

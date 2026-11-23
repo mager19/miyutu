@@ -14,7 +14,7 @@ export const OUTPUT_TEMPLATE =
 
 export function buildYtDlpArgs(
   job: { url: string },
-  s: { libraryRoot: string; maxHeight: number; cookiesBrowser: string },
+  s: { libraryRoot: string; maxHeight: number; cookiesBrowser: string; markWatched?: boolean },
 ): string[] {
   const height = s.maxHeight;
   const format = `bv*[height<=${height}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${height}]+ba/b[height<=${height}]`;
@@ -27,6 +27,8 @@ export function buildYtDlpArgs(
     // accounts in YouTube's SABR-only experiment get "Only images are available".
     "--remote-components",
     "ejs:github",
+    // Watch history needs the signed-in session, so only with browser cookies.
+    ...(s.markWatched === true && s.cookiesBrowser !== "none" ? ["--mark-watched"] : []),
     "--progress-template",
     "download:MIYUTU_PROGRESS %(progress._percent_str)s",
     "-f",

@@ -10,6 +10,15 @@ import {
   parseProgressLine,
 } from "./ytdlp.ts";
 
+test("buildYtDlpArgs adds --mark-watched only when enabled and cookies are in use", () => {
+  const base = { libraryRoot: "/Lib", maxHeight: 1080 };
+  const url = { url: "https://youtu.be/x" };
+  assert.ok(buildYtDlpArgs(url, { ...base, cookiesBrowser: "brave", markWatched: true }).includes("--mark-watched"));
+  assert.ok(!buildYtDlpArgs(url, { ...base, cookiesBrowser: "brave", markWatched: false }).includes("--mark-watched"));
+  assert.ok(!buildYtDlpArgs(url, { ...base, cookiesBrowser: "none", markWatched: true }).includes("--mark-watched"));
+  assert.ok(!buildYtDlpArgs(url, { ...base, cookiesBrowser: "brave" }).includes("--mark-watched"));
+});
+
 test("buildYtDlpArgs forces progress output, which --print would otherwise silence", () => {
   const a = buildYtDlpArgs({ url: "https://youtu.be/x" }, { libraryRoot: "/Lib", maxHeight: 1080, cookiesBrowser: "none" });
   assert.ok(a.includes("--print"));

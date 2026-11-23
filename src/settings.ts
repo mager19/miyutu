@@ -8,6 +8,8 @@ export type Settings = {
   inboxPlaylistUrl: string | null;
   maxHeight: number;
   cookiesBrowser: string;
+  // Mark downloaded videos as watched on the YouTube account (needs cookies).
+  markWatched: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: Settings = {
   inboxPlaylistUrl: null,
   maxHeight: 1080,
   cookiesBrowser: "chrome",
+  markWatched: true,
 };
 
 export const MAX_HEIGHTS = [480, 720, 1080, 1440, 2160] as const;
@@ -83,6 +86,12 @@ function validateField(key: keyof Settings, value: unknown): void {
     case "cookiesBrowser": {
       if (typeof value !== "string" || !(COOKIE_BROWSERS as readonly string[]).includes(value)) {
         throw new SettingsError(`cookiesBrowser must be one of ${COOKIE_BROWSERS.join(", ")}`);
+      }
+      return;
+    }
+    case "markWatched": {
+      if (typeof value !== "boolean") {
+        throw new SettingsError("markWatched must be true or false");
       }
       return;
     }

@@ -932,6 +932,7 @@ async function loadSettings() {
     document.getElementById("set-inbox-url").value = settings.inboxPlaylistUrl ?? "";
     document.getElementById("set-max-height").value = String(settings.maxHeight);
     document.getElementById("set-cookies-browser").value = settings.cookiesBrowser;
+    document.getElementById("set-mark-watched").checked = settings.markWatched === true;
   } catch (err) {
     showMessage(settingsMessage, err.message, "error");
   }
@@ -950,6 +951,7 @@ settingsForm.addEventListener("submit", async (event) => {
     inboxPlaylistUrl: inboxUrl === "" ? null : inboxUrl,
     maxHeight: Number.parseInt(document.getElementById("set-max-height").value, 10),
     cookiesBrowser: document.getElementById("set-cookies-browser").value,
+    markWatched: document.getElementById("set-mark-watched").checked,
   };
 
   try {
