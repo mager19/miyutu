@@ -29,6 +29,10 @@ const SERVER_MESSAGES = [
   ["library root not set", "no hay carpeta de biblioteca configurada"],
   ["library root not available", "la carpeta de la biblioteca no está disponible"],
   ["url is required", "La URL es obligatoria"],
+  ["file not found", "El archivo ya no existe"],
+  ["already saved", "Este video ya está guardado"],
+  ["target exists", "Ya existe un archivo con ese nombre en Guardados"],
+  ["original path occupied", "Ya existe un archivo en la carpeta original"],
 ];
 
 function translateError(message) {
@@ -147,7 +151,7 @@ function trendIcon() {
 
 // ---------------------------------------------------------------- routing
 
-const VIEWS = ["videos", "queue", "channels", "settings"];
+const VIEWS = ["videos", "queue", "saved", "channels", "settings"];
 let activeView = null;
 
 function currentHashView() {
@@ -173,6 +177,7 @@ function showView(name) {
   } else {
     stopQueuePolling();
   }
+  if (name === "saved") loadSaved().catch(() => {});
   if (name === "channels") loadChannels().catch(() => {});
   if (name === "settings") loadSettings().catch(() => {});
 }
@@ -182,6 +187,7 @@ window.addEventListener("hashchange", () => showView(currentHashView()));
 const VIEW_LOADERS = {
   videos: () => loadVideos(),
   queue: () => loadQueue(),
+  saved: () => loadSaved(),
   channels: () => loadChannels(),
   // Reloading settings would discard unsaved edits, so it is left alone.
   settings: async () => {},
@@ -589,6 +595,7 @@ document.getElementById("refresh-btn").addEventListener("click", async () => {
 // ---------------------------------------------------------------- queue
 
 const jobList = document.getElementById("job-list");
+const queueMessage = document.getElementById("queue-message");
 const queueBanner = document.getElementById("queue-banner");
 const queueEmpty = document.getElementById("queue-empty");
 
@@ -641,6 +648,22 @@ function jobRow(job) {
     row.append(button);
   }
 
+  // Done jobs either still need saving (Guardar opens the form) or are already
+  // in Guardados, announced by a badge that links to the saved view.
+  if (job.status === "done") {
+    if (job.savedId) {
+      const badge = el("a", "saved-badge", "Guardado");
+      badge.setAttribute("href", "#saved");
+      row.append(badge);
+    } else {
+      const save = el("button", "btn", "Guardar");
+      save.type = "button";
+      save.setAttribute("aria-label", `Guardar: ${job.title ?? job.videoId}`);
+      save.addEventListener("click", () => openSavedForm("save", job));
+      row.append(save);
+    }
+  }
+
   return row;
 }
 
@@ -680,6 +703,232 @@ function stopQueuePolling() {
     queueTimer = null;
   }
 }
+
+// ---------------------------------------------------------------- saved
+
+const savedTagFilter = document.getElementById("saved-tag-filter");
+const savedSearch = document.getElementById("saved-search");
+const savedGrid = document.getElementById("saved-grid");
+const savedMessage = document.getElementById("saved-message");
+const savedEmpty = document.getElementById("saved-empty");
+const savedFormPanel = document.getElementById("saved-form-panel");
+const savedForm = document.getElementById("saved-form");
+const savedFormTitle = document.getElementById("saved-form-title");
+const savedFormVideo = document.getElementById("saved-form-video");
+const savedFormMessage = document.getElementById("saved-form-message");
+const savedTagsInput = document.getElementById("saved-tags");
+const savedCommentInput = document.getElementById("saved-comment");
+const savedTagOptions = document.getElementById("saved-tag-options");
+const queueFormSlot = document.getElementById("queue-form-slot");
+const savedFormSlot = document.getElementById("saved-form-slot");
+
+// The single shared Guardar form: { mode: "save", item: job } while saving
+// from Descargas, { mode: "edit", item: savedRow } while editing in Guardados.
+let savedFormContext = null;
+
+// Tags are entered comma-separated; the server normalizes them anyway.
+function parseTagsInput(raw) {
+  return raw.split(",").map((tag) => tag.trim()).filter(Boolean);
+}
+
+async function loadTagSuggestions() {
+  try {
+    const { tags } = await api("/api/tags");
+    savedTagOptions.replaceChildren(...tags.map((tag) => el("option", null, tag)));
+  } catch {
+    // Suggestions are optional; the form still works without them.
+  }
+}
+
+function openSavedForm(mode, item) {
+  savedFormContext = { mode, item };
+  (mode === "edit" ? savedFormSlot : queueFormSlot).append(savedFormPanel);
+  savedFormPanel.hidden = false;
+  savedFormTitle.textContent = mode === "edit" ? "Editar guardado" : "Guardar video";
+  savedFormVideo.textContent = item.title ?? item.videoId;
+  savedTagsInput.value = mode === "edit" ? item.tags.join(", ") : "";
+  savedCommentInput.value = item.comment ?? "";
+  clearMessage(savedFormMessage);
+  loadTagSuggestions();
+  savedFormPanel.scrollIntoView({ block: "nearest" });
+  savedTagsInput.focus();
+}
+
+function closeSavedForm() {
+  savedFormPanel.hidden = true;
+  savedFormContext = null;
+  queueFormSlot.append(savedFormPanel);
+}
+
+savedForm.querySelector("#saved-cancel").addEventListener("click", closeSavedForm);
+
+savedForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!savedFormContext) return;
+  const payload = {
+    tags: parseTagsInput(savedTagsInput.value),
+    comment: savedCommentInput.value,
+  };
+  const button = savedForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    if (savedFormContext.mode === "edit") {
+      await api(`/api/saved/${savedFormContext.item.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeSavedForm();
+      showMessage(savedMessage, "Guardado actualizado.");
+      loadSaved().catch(() => {});
+    } else {
+      await postJson("/api/saved", { jobId: savedFormContext.item.id, ...payload });
+      closeSavedForm();
+      showMessage(queueMessage, "Video guardado en Guardados.");
+      loadQueue().catch(() => {});
+    }
+  } catch (err) {
+    showMessage(savedFormMessage, err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function savedQuery() {
+  const params = new URLSearchParams();
+  if (savedTagFilter.value) params.set("tag", savedTagFilter.value);
+  const q = savedSearch.value.trim();
+  if (q) params.set("q", q);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+function renderTagFilter(tags) {
+  const previous = savedTagFilter.value;
+  const all = el("option", null, "Todas las etiquetas");
+  all.value = "";
+  savedTagFilter.replaceChildren(all);
+  for (const tag of tags) {
+    const option = el("option", null, tag);
+    option.value = tag;
+    savedTagFilter.append(option);
+  }
+  if (tags.includes(previous)) savedTagFilter.value = previous;
+}
+
+// Card for one saved video; `item` is a SavedRow plus `fileExists`.
+function savedCard(item) {
+  const card = el("article", "video-card saved-card");
+
+  const media = el("a", "saved-media");
+  media.href = ytWatchUrl(item.videoId);
+  media.target = "_blank";
+  media.rel = "noreferrer";
+  media.tabIndex = -1;
+  media.setAttribute("aria-hidden", "true");
+  media.append(thumbNode(ytThumbUrl(item.videoId)));
+  card.append(media);
+
+  const body = el("div", "card-body");
+
+  const title = el("a", "title", item.title ?? item.videoId);
+  title.href = ytWatchUrl(item.videoId);
+  title.target = "_blank";
+  title.rel = "noreferrer";
+  body.append(title);
+
+  if (item.channelTitle) body.append(el("p", "meta", item.channelTitle));
+
+  const tagRow = el("div", "tag-row");
+  for (const tag of item.tags) tagRow.append(el("span", "tag", tag));
+  body.append(tagRow);
+
+  if (item.comment) body.append(el("p", "saved-comment", item.comment));
+
+  body.append(el("p", "meta card-age", timeAgo(item.savedAt)));
+  if (item.fileExists === false) body.append(el("p", "saved-missing", "El archivo ya no existe"));
+
+  const actions = el("div", "saved-actions");
+
+  const edit = el("button", "btn btn-quiet", "Editar");
+  edit.type = "button";
+  edit.addEventListener("click", () => openSavedForm("edit", item));
+  actions.append(edit);
+
+  // Same inline two-step confirmation as channel removal.
+  const remove = el("button", "btn btn-danger", "Quitar de guardados");
+  remove.type = "button";
+  const savedName = item.title ?? item.videoId;
+  remove.setAttribute("aria-label", `Quitar de guardados: ${savedName}`);
+  const hint = el("span", "confirm-hint");
+  hint.setAttribute("role", "status");
+  let disarmTimer = null;
+  const disarm = () => {
+    clearTimeout(disarmTimer);
+    disarmTimer = null;
+    remove.classList.remove("is-confirming");
+    remove.textContent = "Quitar de guardados";
+    remove.setAttribute("aria-label", `Quitar de guardados: ${savedName}`);
+    hint.textContent = "";
+  };
+  remove.addEventListener("click", async () => {
+    if (isInert(remove)) return;
+    if (disarmTimer === null) {
+      remove.classList.add("is-confirming");
+      remove.textContent = "Confirmar";
+      remove.setAttribute("aria-label", `Confirmar: quitar de guardados ${savedName}`);
+      hint.textContent = "El video vuelve a su carpeta original";
+      disarmTimer = setTimeout(disarm, 4000);
+      return;
+    }
+    clearTimeout(disarmTimer);
+    setInert(remove, true);
+    try {
+      await api(`/api/saved/${item.id}`, { method: "DELETE" });
+      loadSaved().catch(() => {});
+    } catch (err) {
+      disarm();
+      showMessage(savedMessage, err.message, "error");
+      setInert(remove, false);
+    }
+  });
+  remove.addEventListener("blur", () => { if (disarmTimer !== null) disarm(); });
+  actions.append(hint);
+  actions.append(remove);
+
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
+async function loadSaved() {
+  clearMessage(savedMessage);
+  setBusy(savedGrid, true);
+  try {
+    const [list, tagList] = await Promise.all([
+      api(`/api/saved${savedQuery()}`),
+      api("/api/tags"),
+    ]);
+    renderTagFilter(tagList.tags);
+    savedGrid.replaceChildren(...list.saved.map(savedCard));
+    savedEmpty.hidden = list.saved.length > 0;
+  } catch (err) {
+    savedEmpty.hidden = true;
+    savedGrid.replaceChildren();
+    showMessage(savedMessage, err.message, "error");
+  } finally {
+    setBusy(savedGrid, false);
+  }
+}
+
+savedTagFilter.addEventListener("change", () => loadSaved().catch(() => {}));
+
+// Search is debounced so typing does not fire a request per keystroke.
+let savedSearchTimer = null;
+savedSearch.addEventListener("input", () => {
+  clearTimeout(savedSearchTimer);
+  savedSearchTimer = setTimeout(() => loadSaved().catch(() => {}), 250);
+});
 
 // ---------------------------------------------------------------- channels
 

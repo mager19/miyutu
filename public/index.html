@@ -14,6 +14,7 @@
       <nav class="tabs" id="tabs" aria-label="Vistas">
         <a href="#videos" data-view="videos">Videos</a>
         <a href="#queue" data-view="queue">Descargas</a>
+        <a href="#saved" data-view="saved">Guardados</a>
         <a href="#channels" data-view="channels">Canales</a>
         <a href="#settings" data-view="settings">Ajustes</a>
       </nav>
@@ -110,10 +111,52 @@
         <header class="page-head">
           <h2>Descargas</h2>
         </header>
+        <div id="queue-form-slot"></div>
+        <!-- The Guardar form is shared: it saves from Descargas and edits from Guardados. -->
+        <div id="saved-form-panel" class="panel saved-form-panel" hidden>
+          <form id="saved-form" novalidate>
+            <header class="saved-form-head">
+              <h3 id="saved-form-title">Guardar video</h3>
+              <p id="saved-form-video" class="saved-form-video"></p>
+            </header>
+            <p id="saved-form-message" class="message" role="status" hidden></p>
+            <label class="field field-wide" for="saved-tags">Etiquetas
+              <input type="text" id="saved-tags" list="saved-tag-options" placeholder="recetas, cocina" autocomplete="off">
+              <datalist id="saved-tag-options"></datalist>
+            </label>
+            <label class="field field-wide" for="saved-comment">Comentario
+              <textarea id="saved-comment" rows="3" maxlength="5000" placeholder="Opcional"></textarea>
+            </label>
+            <div class="form-actions">
+              <button type="button" id="saved-cancel" class="btn">Cancelar</button>
+              <button type="submit" class="btn btn-primary">Guardar</button>
+            </div>
+          </form>
+        </div>
         <p id="queue-message" class="message" role="status" hidden></p>
         <div id="queue-banner" class="banner" role="status" hidden></div>
         <div id="job-list" class="job-list"></div>
         <p id="queue-empty" class="empty" hidden>La cola está vacía.</p>
+      </section>
+
+      <section id="view-saved" class="view" hidden>
+        <header class="page-head">
+          <h2>Guardados</h2>
+        </header>
+        <div id="saved-form-slot"></div>
+        <div class="saved-toolbar">
+          <label class="chip chip-select">
+            <span class="sr-only">Etiqueta</span>
+            <select id="saved-tag-filter"><option value="">Todas las etiquetas</option></select>
+          </label>
+          <label class="saved-search">
+            <span class="sr-only">Buscar en guardados</span>
+            <input type="text" id="saved-search" placeholder="Buscar en título y comentario" autocomplete="off">
+          </label>
+        </div>
+        <p id="saved-message" class="message" role="status" hidden></p>
+        <div id="saved-grid" class="saved-grid"></div>
+        <p id="saved-empty" class="empty" hidden>Aún no hay videos guardados.</p>
       </section>
 
       <section id="view-channels" class="view" hidden>
