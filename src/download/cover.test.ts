@@ -39,6 +39,35 @@ test("backfillCovers only handles channel folders without a show poster, using a
   }
 });
 
+test("backfillCovers skips the Guardados folder entirely", async () => {
+  const root = await mkdtemp(join(tmpdir(), "miyutu-backfill-"));
+  try {
+    const savedChannel = join(root, "Guardados", "Saved Channel");
+    await mkdir(savedChannel, { recursive: true });
+    await writeFile(join(savedChannel, "Saved Channel - 2026-11-20 - Title [lDrAZ1wAyVs].mp4"), "");
+
+    const resolved: string[] = [];
+    const written: [string, string][] = [];
+    const count = await backfillCovers(
+      root,
+      async (id) => {
+        resolved.push(id);
+        return `https://img/${id}`;
+      },
+      async (dir, url) => {
+        written.push([dir, url]);
+      },
+      () => {},
+    );
+
+    assert.equal(count, 0);
+    assert.deepEqual(resolved, []);
+    assert.deepEqual(written, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 const AVATAR = Buffer.from("avatar-bytes");
 
 async function tempLibrary(): Promise<{ root: string; channelDir: string }> {
