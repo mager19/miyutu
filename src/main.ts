@@ -11,7 +11,7 @@ import { defaultFetchText } from "./youtube/feed.ts";
 import { startPoller } from "./poller.ts";
 import { spawnYtDlp } from "./download/ytdlp.ts";
 import { startWorker } from "./download/worker.ts";
-import { writePosterIfMissing } from "./download/poster.ts";
+import { backfillCovers, resolveChannelImage, writeCoversIfMissing } from "./download/cover.ts";
 import { buildServer } from "./server.ts";
 
 const { log, error } = createLogger(logDir());
@@ -148,9 +148,25 @@ async function main(): Promise<void> {
     run: spawnYtDlp,
     now,
     isWritableDir,
-    writePoster: writePosterIfMissing,
+    writePoster: (dir, url) => writeCoversIfMissing(dir, url),
+    resolvePosterImage: (videoId) => resolveChannelImage(defaultFetchText, videoId),
     log,
   });
+
+  // Plex covers for channel folders downloaded before covers existed (best effort).
+  const libraryRoot = getSettings(db).libraryRoot;
+  if (libraryRoot !== null && (await isWritableDir(libraryRoot))) {
+    backfillCovers(
+      libraryRoot,
+      (videoId) => resolveChannelImage(defaultFetchText, videoId),
+      (dir, url) => writeCoversIfMissing(dir, url),
+      log,
+    )
+      .then((n) => {
+        if (n > 0) log(`wrote Plex covers for ${n} channel folder(s)`);
+      })
+      .catch((err: unknown) => log(`cover backfill failed: ${err instanceof Error ? err.message : String(err)}`));
+  }
 
   log(`miYutu listening on port ${port}`);
   log(`Panel: http://localhost:${port}`);

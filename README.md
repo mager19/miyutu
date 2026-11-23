@@ -95,6 +95,8 @@ The extension posts `{ url, source: "extension" }` to `POST /api/jobs` on `http:
 2. Pick the **Personal Media Shows** agent and enable local media assets.
 3. In the library's agent settings, prefer **local metadata** so the downloaded files and the `poster.jpg` written per show are used as-is.
 
+**Covers:** after each download miYutu writes a 2:3 cover built from the channel avatar (blurred avatar background, sharp avatar centred) as `<Channel>/poster.jpg` and `<Channel>/Season <year>/poster.jpg`, for followed channels and for videos sent by URL or from the extension. Existing posters, including ones you place by hand, are never overwritten. On startup it also creates covers for channel folders that have none. Needs `ffmpeg`; without it the square avatar is used. If Plex still shows a blank poster, use **Refresh Metadata** on that show.
+
 miYutu writes `<Channel>/Season <year>/<Channel> - <date> - <title>.mp4`, which Plex maps to one show per channel with date-based episodes.
 
 ## Logs

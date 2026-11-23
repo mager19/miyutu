@@ -18,6 +18,9 @@ export type WorkerDeps = {
   now: () => Date;
   isWritableDir: (p: string) => Promise<boolean>;
   writePoster: (channelDir: string, imageUrl: string) => Promise<void>;
+  // Channel image for videos whose channel is not followed (e.g. sent from
+  // the extension). Optional: without it only followed channels get a poster.
+  resolvePosterImage?: (videoId: string) => Promise<string | null>;
   log: (msg: string) => void;
 };
 
@@ -29,7 +32,7 @@ export type WorkerStatus = {
 const PAUSE_CHECK_MS = 30_000;
 
 export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick(): void; stop(): void } {
-  const { db, run, now, isWritableDir, writePoster, log } = deps;
+  const { db, run, now, isWritableDir, writePoster, resolvePosterImage, log } = deps;
 
   resetInterrupted(db, now());
 
@@ -168,13 +171,17 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
 
         if (result.code === 0 && finalPath !== null) {
           markDone(db, job.id, finalPath, now());
-          const thumbnailUrl = getChannelThumbnail(job.videoId);
-          if (thumbnailUrl) {
-            const channelDir = dirname(dirname(finalPath));
-            writePoster(channelDir, thumbnailUrl).catch((err) => {
-              log(`poster failed for job ${job.id}: ${err.message}`);
-            });
-          }
+          // Poster work runs in the background and never affects the job.
+          const channelDir = dirname(dirname(finalPath));
+          const jobId = job.id;
+          const videoId = job.videoId;
+          (async () => {
+            const imageUrl =
+              getChannelThumbnail(videoId) ?? (resolvePosterImage ? await resolvePosterImage(videoId) : null);
+            if (imageUrl) await writePoster(channelDir, imageUrl);
+          })().catch((err: unknown) => {
+            log(`poster failed for job ${jobId}: ${err instanceof Error ? err.message : String(err)}`);
+          });
         } else {
           const message = result.stderrTail.join("\n") || `yt-dlp exited with code ${result.code}`;
           markFailed(db, job.id, cookieNote + message, now());

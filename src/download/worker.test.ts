@@ -236,3 +236,36 @@ test("stop while isWritableDir is pending keeps the job pending and never calls 
   assert.equal(callsMade(), 0);
   assert.equal(getJob(db, job.id)?.status, "pending");
 });
+
+test("untracked channel: poster image is resolved from the video and written to the channel folder", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v9", url: "https://youtu.be/v9", source: "extension" }, NOW);
+  const { run } = makeRun([
+    { code: 0, lines: ["MIYUTU_FILE /Lib/Other/Season 2026/Other - 2026-11-20 - T [v9].mp4"], stderrTail: [] },
+  ]);
+  const resolved: string[] = [];
+  const posters: [string, string][] = [];
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async (dir, url) => {
+      posters.push([dir, url]);
+    },
+    resolvePosterImage: async (videoId) => {
+      resolved.push(videoId);
+      return "https://yt3.example/other";
+    },
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  await waitFor(db, () => posters.length === 1);
+  worker.stop();
+
+  assert.deepEqual(resolved, ["v9"]);
+  assert.deepEqual(posters, [["/Lib/Other", "https://yt3.example/other"]]);
+});
