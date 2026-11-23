@@ -61,7 +61,13 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$TEMPLATE" > "$PLIST"
 
 # Unload any previously loaded copy so a fresh plist is always installed.
+# bootout returns before the old job is fully gone; bootstrapping too early
+# fails with "Input/output error", so wait (up to ~10 s) until it is unloaded.
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+for _ in $(seq 1 20); do
+  launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || break
+  sleep 0.5
+done
 
 if ! launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
   echo "error: launchctl bootstrap failed; inspect $PLIST" >&2
