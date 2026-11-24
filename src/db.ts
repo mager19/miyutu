@@ -88,6 +88,34 @@ export function openDbSchema(db: DatabaseSync): void {
       checked_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS topics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      query TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      seeded_at TEXT,
+      last_searched_at TEXT,
+      last_error TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_topics_status_created ON topics(status, created_at);
+
+    CREATE TABLE IF NOT EXISTS suggestions (
+      video_id TEXT PRIMARY KEY,
+      topic_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      channel_id TEXT,
+      channel_title TEXT,
+      duration REAL,
+      view_count INTEGER,
+      rank INTEGER NOT NULL,
+      found_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new'
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_suggestions_topic ON suggestions(topic_id, found_at DESC, rank ASC);
+
     CREATE TABLE IF NOT EXISTS playback (
       job_id INTEGER PRIMARY KEY,
       position REAL NOT NULL,

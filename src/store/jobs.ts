@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 export type JobStatus = "pending" | "downloading" | "done" | "failed";
-export type JobSource = "panel" | "url" | "inbox" | "extension";
+export type JobSource = "panel" | "url" | "inbox" | "extension" | "suggestion";
 
 export type Job = {
   id: number;
