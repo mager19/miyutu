@@ -37,6 +37,16 @@ import { enqueue, getJob, listJobs, retryJob, setJobFilePath, type JobSource } f
 import { listRecentVideos, type RecentVideosFilter, type VideoRow } from "./store/videos.ts";
 import { getSettings, SettingsError, updateSettings, type Settings } from "./settings.ts";
 import { withFeatured } from "./featured.ts";
+import {
+  getTopic,
+  listTopics,
+  activateQuery,
+  updateTopic,
+  proposeTopics,
+  TopicExistsError,
+  type TopicStatus,
+} from "./store/topics.ts";
+import { dismissSuggestion, listSuggestions } from "./store/suggestions.ts";
 
 export type ServerDeps = {
   db: DatabaseSync;
@@ -46,6 +56,7 @@ export type ServerDeps = {
   now: () => Date;
   publicDir: string;
   savedPosterAsset?: string;
+  suggestions?: { seed(topicId: number): void };
 };
 
 const ALLOWED_DAYS = [1, 7, 30, 90] as const;
@@ -59,7 +70,7 @@ const ALLOWED_SETTINGS_KEYS: (keyof Settings)[] = [
   "cookiesBrowser",
   "markWatched",
 ];
-const JOB_SOURCES = new Set<JobSource>(["panel", "url", "extension"]);
+const JOB_SOURCES = new Set<JobSource>(["panel", "url", "extension", "suggestion"]);
 
 function isLoopback(address: string | undefined): boolean {
   if (!address) return false;
@@ -223,7 +234,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
     const rawSource = body.source ?? "url";
     if (typeof rawSource !== "string" || !JOB_SOURCES.has(rawSource as JobSource)) {
-      return badRequest(reply, "source must be one of panel, url, extension");
+      return badRequest(reply, "source must be one of panel, url, extension, suggestion");
     }
     const source = rawSource as JobSource;
 
@@ -770,6 +781,105 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get("/api/tags", async (_request, reply) => {
     return reply.send({ tags: listTags(db) });
+  });
+
+  app.get("/api/topics", async (_request, reply) => {
+    proposeTopics(db, now());
+    return reply.send({ topics: listTopics(db) });
+  });
+
+  app.post("/api/topics", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const body = asObject(request.body);
+    if (!body || typeof body.query !== "string") {
+      return badRequest(reply, "invalid query");
+    }
+
+    try {
+      const { topic, created } = activateQuery(db, body.query, now());
+      if (topic.status === "active" && topic.seededAt === null) {
+        deps.suggestions?.seed(topic.id);
+      }
+      return reply.status(created ? 201 : 200).send({ topic });
+    } catch (err) {
+      if (err instanceof RangeError) {
+        return badRequest(reply, "invalid query");
+      }
+      throw err;
+    }
+  });
+
+  app.patch("/api/topics/:id", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const id = Number(idParam);
+
+    const body = asObject(request.body);
+    if (!body) {
+      return badRequest(reply, "invalid topic");
+    }
+
+    const patch: { status?: TopicStatus; query?: string } = {};
+    if (body.status !== undefined) {
+      if (typeof body.status !== "string" || !["proposed", "active", "dismissed"].includes(body.status)) {
+        return badRequest(reply, "invalid topic");
+      }
+      patch.status = body.status as TopicStatus;
+    }
+    if (body.query !== undefined) {
+      if (typeof body.query !== "string") {
+        return badRequest(reply, "invalid topic");
+      }
+      patch.query = body.query;
+    }
+
+    try {
+      const topic = updateTopic(db, id, patch, now());
+      if (!topic) {
+        return reply.status(404).send({ error: "not found" });
+      }
+      if (topic.status === "active" && topic.seededAt === null) {
+        deps.suggestions?.seed(topic.id);
+      }
+      return reply.send({ topic });
+    } catch (err) {
+      if (err instanceof RangeError) {
+        return badRequest(reply, "invalid topic");
+      }
+      if (err instanceof TopicExistsError) {
+        return reply.status(409).send({ error: "topic exists" });
+      }
+      throw err;
+    }
+  });
+
+  app.get("/api/suggestions", async (_request, reply) => {
+    return reply.send({ groups: listSuggestions(db) });
+  });
+
+  app.post("/api/suggestions/:videoId/dismiss", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const videoId = (request.params as { videoId: string }).videoId;
+    const ok = dismissSuggestion(db, videoId);
+    if (!ok) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    return reply.send({ ok: true });
   });
 
   app.options("/api/jobs", async (request, reply) => {

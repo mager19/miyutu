@@ -9,6 +9,8 @@ import { openDb } from "./db.ts";
 import { addChannel } from "./store/channels.ts";
 import { upsertFeedEntry } from "./store/videos.ts";
 import { enqueue, markDone, markFailed } from "./store/jobs.ts";
+import { setVideoTags } from "./store/video-tags.ts";
+import { insertSuggestions, type SearchResult } from "./store/suggestions.ts";
 import type { FeedEntry } from "./youtube/feed.ts";
 
 function channelFeedXml(title: string, channelId: string, entries: FeedEntry[] = []): string {
@@ -75,6 +77,8 @@ function makeApp(db: DatabaseSync, fetchTextResponses: Record<string, string | E
   let refreshResult: unknown = { channelsOk: 0, channelsFailed: 0, inboxQueued: 0 };
   let refreshShouldReject: Error | null = null;
 
+  const seededIds: number[] = [];
+
   const app = buildServer({
     db,
     fetchText: makeFetchText(fetchTextResponses),
@@ -94,6 +98,11 @@ function makeApp(db: DatabaseSync, fetchTextResponses: Record<string, string | E
     now: () => new Date("2026-11-23T00:00:00Z"),
     publicDir,
     savedPosterAsset,
+    suggestions: {
+      seed: (id: number) => {
+        seededIds.push(id);
+      },
+    },
   });
 
   return {
@@ -115,6 +124,9 @@ function makeApp(db: DatabaseSync, fetchTextResponses: Record<string, string | E
     },
     set refreshError(err: Error | null) {
       refreshShouldReject = err;
+    },
+    get seededIds() {
+      return seededIds;
     },
   };
 }
@@ -1286,5 +1298,275 @@ describe("media and playback routes", () => {
     assert.equal(empty.json().items.length, 0);
 
     rmSync(libraryRoot, { recursive: true, force: true });
+  });
+});
+
+describe("topics and suggestions routes", () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+  });
+
+  test("POST /api/topics creates and normalizes a topic and seeds it", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "Viajes  Brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 201);
+    assert.equal(r.json().topic.query, "viajes brasil");
+    assert.equal(r.json().topic.status, "active");
+    assert.deepEqual(harness.seededIds, [r.json().topic.id]);
+  });
+
+  test("POST /api/topics twice for the same query returns 200 and seeds again", async () => {
+    const harness = makeApp(db);
+    const first = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "Viajes Brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(first.statusCode, 201);
+    const id = first.json().topic.id;
+
+    const second = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "viajes brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(second.statusCode, 200);
+    assert.equal(second.json().topic.id, id);
+    assert.deepEqual(harness.seededIds, [id, id]);
+  });
+
+  test("POST /api/topics with empty query returns 400", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 400);
+    assert.equal(r.json().error, "invalid query");
+  });
+
+  test("POST /api/topics from a non-loopback address returns 403", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "viajes brasil" },
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+  });
+
+  test("PATCH /api/topics/:id handles rename collision, bad status and unknown id", async () => {
+    const harness = makeApp(db);
+    const a = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "viajes brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    const b = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "recetas veganas" },
+      remoteAddress: "127.0.0.1",
+    });
+
+    const collision = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/topics/${a.json().topic.id}`,
+      payload: { query: "recetas veganas" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(collision.statusCode, 409);
+    assert.equal(collision.json().error, "topic exists");
+
+    const badStatus = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/topics/${a.json().topic.id}`,
+      payload: { status: "nope" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(badStatus.statusCode, 400);
+    assert.equal(badStatus.json().error, "invalid topic");
+
+    const unknown = await harness.app.inject({
+      method: "PATCH",
+      url: "/api/topics/999",
+      payload: { status: "dismissed" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(unknown.statusCode, 404);
+    assert.equal(unknown.json().error, "not found");
+  });
+
+  test("PATCH /api/topics/:id from a non-loopback address returns 403", async () => {
+    const harness = makeApp(db);
+    const created = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "viajes brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    const r = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/topics/${created.json().topic.id}`,
+      payload: { status: "proposed" },
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+  });
+
+  test("PATCH /api/topics/:id turns an active topic off", async () => {
+    const harness = makeApp(db);
+    const created = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "viajes brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    const id = created.json().topic.id;
+
+    const off = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/topics/${id}`,
+      payload: { status: "proposed" },
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(off.statusCode, 200);
+    assert.equal(off.json().topic.status, "proposed");
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/topics" });
+    const found = list.json().topics.find((t: { id: number }) => t.id === id);
+    assert.equal(found.status, "proposed");
+  });
+
+  test("GET /api/topics includes proposals computed from seeded video_tags", async () => {
+    const harness = makeApp(db);
+    addChannel(
+      db,
+      { id: "UCchannel", title: "Channel", url: "https://www.youtube.com/channel/UCchannel", thumbnailUrl: null },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    const { job: job1 } = enqueue(
+      db,
+      { videoId: "v1", url: "https://youtu.be/v1", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job1.id, "/Channel/Season 2026/Channel - 2026-11-22 - V1 [v1].mp4", new Date("2026-11-23T00:00:00Z"));
+    setVideoTags(db, "v1", ["subastas colombia"], new Date("2026-11-23T00:00:00Z"));
+
+    const { job: job2 } = enqueue(
+      db,
+      { videoId: "v2", url: "https://youtu.be/v2", source: "panel" },
+      new Date("2026-11-23T00:00:00Z"),
+    );
+    markDone(db, job2.id, "/Channel/Season 2026/Channel - 2026-11-22 - V2 [v2].mp4", new Date("2026-11-23T00:00:00Z"));
+    setVideoTags(db, "v2", ["subastas colombia"], new Date("2026-11-23T00:00:00Z"));
+
+    const r = await harness.app.inject({ method: "GET", url: "/api/topics" });
+    assert.equal(r.statusCode, 200);
+    const queries = r.json().topics.map((t: { query: string }) => t.query);
+    assert.ok(queries.includes("subastas colombia"));
+    const proposed = r.json().topics.find((t: { query: string }) => t.query === "subastas colombia");
+    assert.equal(proposed.status, "proposed");
+    assert.equal(proposed.origin, "auto");
+  });
+
+  test("GET /api/suggestions returns groups and dismiss removes an item", async () => {
+    const harness = makeApp(db);
+    const created = await harness.app.inject({
+      method: "POST",
+      url: "/api/topics",
+      payload: { query: "viajes brasil" },
+      remoteAddress: "127.0.0.1",
+    });
+    const topicId = created.json().topic.id;
+
+    const results: SearchResult[] = [
+      {
+        videoId: "s1",
+        title: "Suggestion one",
+        channelId: "UCs1",
+        channelTitle: "Channel One",
+        duration: 120,
+        viewCount: 1000,
+        url: "https://www.youtube.com/watch?v=s1",
+      },
+      {
+        videoId: "s2",
+        title: "Suggestion two",
+        channelId: "UCs2",
+        channelTitle: "Channel Two",
+        duration: 180,
+        viewCount: 2000,
+        url: "https://www.youtube.com/watch?v=s2",
+      },
+    ];
+    insertSuggestions(db, topicId, results, new Date("2026-11-23T00:00:00Z"));
+
+    const list = await harness.app.inject({ method: "GET", url: "/api/suggestions" });
+    assert.equal(list.statusCode, 200);
+    const groups = list.json().groups;
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].topic.id, topicId);
+    assert.equal(groups[0].items.length, 2);
+
+    const dismiss = await harness.app.inject({
+      method: "POST",
+      url: "/api/suggestions/s1/dismiss",
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(dismiss.statusCode, 200);
+    assert.equal(dismiss.json().ok, true);
+
+    const after = await harness.app.inject({ method: "GET", url: "/api/suggestions" });
+    assert.equal(after.json().groups[0].items.length, 1);
+    assert.equal(after.json().groups[0].items[0].videoId, "s2");
+  });
+
+  test("POST /api/suggestions/:videoId/dismiss returns 404 for unknown id", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/suggestions/unknown/dismiss",
+      remoteAddress: "127.0.0.1",
+    });
+    assert.equal(r.statusCode, 404);
+    assert.equal(r.json().error, "not found");
+  });
+
+  test("POST /api/suggestions/:videoId/dismiss from a non-loopback address returns 403", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/suggestions/s1/dismiss",
+      remoteAddress: "192.168.1.5",
+    });
+    assert.equal(r.statusCode, 403);
+    assert.equal(r.json().error, "forbidden");
+  });
+
+  test("POST /api/jobs accepts source suggestion", async () => {
+    const harness = makeApp(db);
+    const r = await harness.app.inject({
+      method: "POST",
+      url: "/api/jobs",
+      payload: { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", source: "suggestion" },
+    });
+    assert.equal(r.statusCode, 201);
+    assert.equal(r.json().source, "suggestion");
   });
 });
