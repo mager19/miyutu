@@ -33,6 +33,8 @@ const SERVER_MESSAGES = [
   ["already saved", "Este video ya está guardado"],
   ["target exists", "Ya existe un archivo con ese nombre en Guardados"],
   ["original path occupied", "Ya existe un archivo en la carpeta original"],
+  ["topic exists", "Ese tema ya existe"],
+  ["invalid query", "Escribe un tema válido"],
 ];
 
 function translateError(message) {
@@ -151,7 +153,7 @@ function trendIcon() {
 
 // ---------------------------------------------------------------- routing
 
-const VIEWS = ["videos", "queue", "saved", "channels", "settings"];
+const VIEWS = ["videos", "suggestions", "queue", "saved", "channels", "settings"];
 let activeView = null;
 
 function currentHashView() {
@@ -186,6 +188,7 @@ function showView(name) {
     closeWatch();
   }
   if (name === "videos") loadVideos().catch(() => {});
+  if (name === "suggestions") loadSuggestions().catch(() => {});
   if (name === "queue") {
     loadQueue().catch(() => {});
     startQueuePolling();
@@ -201,6 +204,7 @@ window.addEventListener("hashchange", () => showView(currentHashView()));
 
 const VIEW_LOADERS = {
   videos: () => loadVideos(),
+  suggestions: () => loadSuggestions(),
   queue: () => loadQueue(),
   saved: () => loadSaved(),
   channels: () => loadChannels(),
@@ -1395,6 +1399,290 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
     showMessage(channelsMessage, err.message, "error");
   } finally {
     importButton.disabled = false;
+  }
+});
+
+// ---------------------------------------------------------------- suggestions
+
+// Temas + videos propuestos por miYutu a partir de las etiquetas del dueño.
+// Los temas activos buscan en YouTube con yt-dlp en el servicio; esta vista
+// solo muestra lo que devuelve /api/topics y /api/suggestions.
+const suggestionsMessage = document.getElementById("suggestions-message");
+const suggestionsEmpty = document.getElementById("suggestions-empty");
+const suggestedGroups = document.getElementById("suggestion-groups");
+const proposedTopicsPanel = document.getElementById("proposed-topics");
+const activeTopicsPanel = document.getElementById("active-topics");
+
+// The Agregar tema submit button and the empty-state copy are built here, so
+// every visible string of the view is owned by this file.
+const addTopicForm = document.getElementById("add-topic-form");
+const addTopicButton = el("button", "btn btn-primary", "Agregar tema");
+addTopicButton.type = "submit";
+addTopicForm.append(addTopicButton);
+suggestionsEmpty.textContent = "Aún no tienes temas activos. Activa uno de los propuestos o escribe el tuyo.";
+
+async function patchTopic(id, patch) {
+  await api(`/api/topics/${id}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  loadSuggestions().catch(() => {});
+}
+
+// Chip de un tema propuesto: Activar lo enciende, Descartar lo apaga para
+// siempre (una propuesta descartada no se vuelve a proponer).
+function proposedChip(topic) {
+  const chip = el("span", "topic-chip");
+  chip.append(el("span", "topic-name", topic.query));
+
+  const activate = el("button", "btn btn-quiet", "Activar");
+  activate.type = "button";
+  activate.setAttribute("aria-label", `Activar el tema ${topic.query}`);
+  activate.addEventListener("click", async () => {
+    if (isInert(activate)) return;
+    setInert(activate, true);
+    try {
+      await patchTopic(topic.id, { status: "active" });
+    } catch (err) {
+      showMessage(suggestionsMessage, err.message, "error");
+      setInert(activate, false);
+    }
+  });
+  chip.append(activate);
+
+  const dismiss = el("button", "btn btn-quiet", "Descartar");
+  dismiss.type = "button";
+  dismiss.setAttribute("aria-label", `Descartar el tema ${topic.query}`);
+  dismiss.addEventListener("click", async () => {
+    if (isInert(dismiss)) return;
+    setInert(dismiss, true);
+    try {
+      await patchTopic(topic.id, { status: "dismissed" });
+    } catch (err) {
+      showMessage(suggestionsMessage, err.message, "error");
+      setInert(dismiss, false);
+    }
+  });
+  chip.append(dismiss);
+  return chip;
+}
+
+// Chip de un tema activo: Editar abre un renombrado en línea y Apagar lo
+// deja en "proposed" (se puede reactivar desde Temas propuestos).
+function activeChip(topic) {
+  const chip = el("span", "topic-chip");
+  const name = el("span", "topic-name", topic.query);
+  chip.append(name);
+
+  if (topic.lastError) {
+    const warn = el("span", "topic-warning", "⚠");
+    warn.setAttribute("title", topic.lastError);
+    warn.setAttribute("aria-label", `El tema registró un error: ${topic.lastError}`);
+    chip.append(warn);
+  }
+
+  const edit = el("button", "btn btn-quiet", "Editar");
+  edit.type = "button";
+  edit.setAttribute("aria-label", `Renombrar el tema ${topic.query}`);
+  const startRename = () => {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "topic-rename";
+    input.value = topic.query;
+    input.maxLength = 100;
+    input.setAttribute("aria-label", `Nuevo nombre del tema ${topic.query}`);
+    let closed = false;
+    const finish = (save) => {
+      if (closed) return;
+      closed = true;
+      const value = input.value.trim();
+      chip.replaceChild(name, input);
+      if (save && value && value !== topic.query) {
+        patchTopic(topic.id, { query: value }).catch((err) => {
+          showMessage(suggestionsMessage, err.message, "error");
+        });
+      }
+    };
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      }
+      if (event.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true));
+    chip.replaceChild(input, name);
+    input.focus();
+    input.select();
+  };
+  edit.addEventListener("click", startRename);
+  chip.append(edit);
+
+  const off = el("button", "btn btn-quiet", "Apagar");
+  off.type = "button";
+  off.setAttribute("aria-label", `Apagar el tema ${topic.query}`);
+  off.addEventListener("click", async () => {
+    if (isInert(off)) return;
+    setInert(off, true);
+    try {
+      await patchTopic(topic.id, { status: "proposed" });
+    } catch (err) {
+      showMessage(suggestionsMessage, err.message, "error");
+      setInert(off, false);
+    }
+  });
+  chip.append(off);
+  return chip;
+}
+
+// Una tarjeta de video sugerido: miniatura, título, canal, duración y vistas,
+// con Descargar, Seguir canal (solo con canal conocido) y Descartar.
+function suggestionCard(item) {
+  const card = el("article", "video-card suggestion-card");
+
+  const link = el("a", "thumb suggestion-thumb");
+  link.href = ytWatchUrl(item.videoId);
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  link.tabIndex = -1;
+  link.setAttribute("aria-hidden", "true");
+  link.append(thumbNode(ytThumbUrl(item.videoId)));
+  card.append(link);
+
+  const body = el("div", "card-body");
+  const title = el("a", "title", item.title);
+  title.href = ytWatchUrl(item.videoId);
+  title.target = "_blank";
+  title.rel = "noreferrer";
+  body.append(title);
+
+  const parts = [];
+  if (item.channelTitle) parts.push(item.channelTitle);
+  if (item.duration !== null && item.duration !== undefined) parts.push(formatTime(item.duration));
+  if (item.viewCount !== null && item.viewCount !== undefined) parts.push(formatViews(item.viewCount));
+  if (parts.length > 0) body.append(metaLine("meta", parts, false));
+
+  const actions = el("div", "suggestion-actions");
+
+  const download = el("button", "btn btn-download", "Descargar");
+  download.type = "button";
+  download.setAttribute("aria-label", `Descargar: ${item.title}`);
+  download.addEventListener("click", async () => {
+    if (isInert(download)) return;
+    setInert(download, true);
+    try {
+      await postJson("/api/jobs", { url: ytWatchUrl(item.videoId), source: "suggestion" });
+      card.remove();
+    } catch (err) {
+      showMessage(suggestionsMessage, err.message, "error");
+      setInert(download, false);
+    }
+  });
+  actions.append(download);
+
+  if (item.channelId) {
+    const follow = el("button", "btn btn-quiet", "Seguir canal");
+    follow.type = "button";
+    follow.setAttribute("aria-label", `Seguir canal: ${item.channelTitle ?? item.channelId}`);
+    follow.addEventListener("click", async () => {
+      if (isInert(follow)) return;
+      setInert(follow, true);
+      try {
+        await postJson("/api/channels", { url: ytChannelUrl(item.channelId) });
+        loadSuggestions().catch(() => {});
+      } catch (err) {
+        showMessage(suggestionsMessage, err.message, "error");
+        setInert(follow, false);
+      }
+    });
+    actions.append(follow);
+  }
+
+  const discard = el("button", "btn btn-danger", "Descartar");
+  discard.type = "button";
+  discard.setAttribute("aria-label", `Descartar: ${item.title}`);
+  discard.addEventListener("click", async () => {
+    if (isInert(discard)) return;
+    setInert(discard, true);
+    try {
+      await postJson(`/api/suggestions/${encodeURIComponent(item.videoId)}/dismiss`, {});
+      card.remove();
+    } catch (err) {
+      showMessage(suggestionsMessage, err.message, "error");
+      setInert(discard, false);
+    }
+  });
+  actions.append(discard);
+
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
+function renderSuggestionGroups(groups) {
+  suggestedGroups.replaceChildren(...groups.map(({ topic, items }) => {
+    const section = el("section", "suggestion-group");
+    section.setAttribute("aria-label", `Sugerencias para ${topic.query}`);
+    section.append(el("h3", "suggestion-heading", topic.query));
+    const grid = el("div", "suggestion-grid");
+    if (items.length === 0) {
+      // The scheduler may not have run for this topic yet.
+      grid.append(el("p", "group-empty", "Buscando videos para este tema…"));
+    } else {
+      grid.append(...items.map(suggestionCard));
+    }
+    section.append(grid);
+    return section;
+  }));
+}
+
+// Each topic panel (proposed / active) renders its own heading and chip row,
+// so the panel stays hidden until there is something to show.
+function renderTopicPanel(panel, heading, chips) {
+  const row = el("div", "topic-chips");
+  row.append(...chips);
+  panel.replaceChildren(el("h3", "topics-heading", heading), row);
+}
+
+async function loadSuggestions() {
+  clearMessage(suggestionsMessage);
+  setBusy(suggestedGroups, true);
+  try {
+    const [{ topics }, { groups }] = await Promise.all([
+      api("/api/topics"),
+      api("/api/suggestions"),
+    ]);
+    const proposed = topics.filter((topic) => topic.status === "proposed");
+    const active = topics.filter((topic) => topic.status === "active");
+    renderTopicPanel(proposedTopicsPanel, "Temas propuestos", proposed.map(proposedChip));
+    renderTopicPanel(activeTopicsPanel, "Temas activos", active.map(activeChip));
+    proposedTopicsPanel.hidden = proposed.length === 0;
+    activeTopicsPanel.hidden = active.length === 0;
+    renderSuggestionGroups(groups);
+    suggestionsEmpty.hidden = active.length > 0;
+  } catch (err) {
+    suggestedGroups.replaceChildren();
+    proposedTopicsPanel.hidden = true;
+    activeTopicsPanel.hidden = true;
+    suggestionsEmpty.hidden = true;
+    showMessage(suggestionsMessage, err.message, "error");
+  } finally {
+    setBusy(suggestedGroups, false);
+  }
+}
+
+addTopicForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("add-topic-query");
+  clearMessage(suggestionsMessage);
+  try {
+    await postJson("/api/topics", { query: input.value });
+    input.value = "";
+    loadSuggestions().catch(() => {});
+    showMessage(suggestionsMessage, "Tema agregado.");
+  } catch (err) {
+    showMessage(suggestionsMessage, err.message, "error");
   }
 });
 

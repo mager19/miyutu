@@ -92,7 +92,7 @@ describe("panel", () => {
     const app = makePanelApp();
     const r = await app.inject({ method: "GET", url: "/" });
     assert.match(r.body, /<html lang="es">/);
-    for (const text of ["Videos", "Descargas", "Cola", "Canales", "Ajustes", "Todos los canales", "7 días", "Solo destacados",
+    for (const text of ["Videos", "Sugeridos", "Descargas", "Cola", "Canales", "Ajustes", "Todos los canales", "7 días", "Solo destacados",
       "Ocultar descargados", "Mostrar Shorts", "Más recientes", "Más destacados", "Destacados", "Recientes",
       "Descargando ahora", "Ver todo", "Videos por canal"]) {
       assert.ok(r.body.includes(`>${text}<`), `visible text "${text}" present`);
@@ -284,7 +284,7 @@ describe("panel", () => {
 
   test("app.js registers the saved view, its loader and its message line", () => {
     const js = appJs();
-    assert.match(js, /const VIEWS = \["videos", "queue", "saved", "channels", "settings"\];/);
+    assert.match(js, /const VIEWS = \["videos", "suggestions", "queue", "saved", "channels", "settings"\];/);
     assert.match(js, /if \(name === "saved"\) loadSaved\(\)/);
     assert.match(js, /saved: \(\) => loadSaved\(\)/);
   });
@@ -451,6 +451,91 @@ describe("panel", () => {
     assert.match(card[0], /thumbNode\(ytThumbUrl\(item\.videoId\)\)/);
     assert.match(card[0], /item\.channelTitle/);
     assert.match(card[0], /playbackIndicator\(/);
+  });
+
+  test("nav links to #suggestions between Videos and Descargas, with its own section", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    const html = r.body;
+    assert.match(html, /<a href="#suggestions" data-view="suggestions">Sugeridos<\/a>/);
+    assert.match(html, /<section id="view-suggestions" class="view" hidden>/);
+    const nav = html.match(/<nav class="tabs"[\s\S]*?<\/nav>/);
+    assert.ok(nav, "tabs nav found");
+    assert.ok(nav[0].indexOf('href="#videos"') < nav[0].indexOf('href="#suggestions"'), "Sugeridos after Videos");
+    assert.ok(nav[0].indexOf('href="#suggestions"') < nav[0].indexOf('href="#queue"'), "Sugeridos before Descargas");
+    // Slice by index: the section contains nested <section> topic groups.
+    const start = html.indexOf('<section id="view-suggestions"');
+    const end = html.indexOf('<section id="view-queue"');
+    assert.ok(start >= 0 && end > start, "suggestions section found, before Descargas");
+    const section = html.slice(start, end);
+    for (const id of ["add-topic-form", "add-topic-query", "proposed-topics",
+      "active-topics", "suggestions-message", "suggestions-empty", "suggestion-groups"]) {
+      assert.match(section, new RegExp(`id="${id}"`), `#${id} present`);
+    }
+    assert.match(section, /placeholder="Escribe un tema"/);
+  });
+
+  test("app.js wires the Sugeridos tab to the topics and suggestions routes", () => {
+    const js = appJs();
+    for (const text of ["/api/topics", "/api/suggestions", "/dismiss", '"suggestion"', "Temas propuestos", "Temas activos",
+      "Agregar tema", "Activar", "Descartar", "Editar", "Apagar", "Seguir canal", "Ese tema ya existe",
+      "Escribe un tema válido", "Aún no tienes temas activos", "Buscando videos para este tema…"]) {
+      assert.ok(js.includes(text), `app.js contains ${text}`);
+    }
+    assert.match(js, /const VIEWS = \["videos", "suggestions", "queue", "saved", "channels", "settings"\];/);
+    assert.match(js, /if \(name === "suggestions"\) loadSuggestions\(\)/);
+    assert.match(js, /suggestions: \(\) => loadSuggestions\(\)/);
+    assert.match(js, /postJson\("\/api\/topics", \{ query:/);
+    assert.match(js, /source: "suggestion"/);
+    assert.match(js, /postJson\(`\/api\/suggestions\/\$\{[^}]+\}\/dismiss`/);
+    assert.match(js, /postJson\("\/api\/channels", \{ url: ytChannelUrl\(item\.channelId\) \}\)/);
+    assert.match(js, /method: "PATCH"/);
+  });
+
+  test("suggestion cards show thumbnail, title, channel, duration and views", () => {
+    const js = appJs();
+    const card = js.match(/function suggestionCard[\s\S]*?\n}/);
+    assert.ok(card, "suggestionCard found");
+    assert.match(card[0], /thumbNode\(ytThumbUrl\(item\.videoId\)\)/);
+    assert.match(card[0], /item\.title/);
+    assert.match(card[0], /item\.channelTitle/);
+    assert.match(card[0], /formatTime\(item\.duration\)/);
+    assert.match(card[0], /formatViews\(item\.viewCount\)/);
+    // The card thumbnail goes through thumbNode; no other <img> factory exists.
+    assert.equal(js.match(/createElement\("img"\)/g)?.length, 1);
+  });
+
+  test("topic chips mutate through PATCH and warn on lastError", () => {
+    const js = appJs();
+    const proposed = js.match(/function proposedChip[\s\S]*?\n}/);
+    assert.ok(proposed, "proposedChip found");
+    assert.match(proposed[0], /"Activar"/);
+    assert.match(proposed[0], /"Descartar"/);
+    assert.match(proposed[0], /status: "active"/);
+    assert.match(proposed[0], /status: "dismissed"/);
+    const active = js.match(/function activeChip[\s\S]*?\n}/);
+    assert.ok(active, "activeChip found");
+    assert.match(active[0], /"Editar"/);
+    assert.match(active[0], /"Apagar"/);
+    assert.match(active[0], /status: "proposed"/);
+    assert.match(active[0], /query: value/);
+    assert.match(active[0], /setAttribute\("title", topic\.lastError\)/);
+  });
+
+  test("translateError maps the topic-route errors to Spanish", () => {
+    const js = appJs();
+    const table = js.match(/const SERVER_MESSAGES = \[[\s\S]*?\n\];/);
+    const fn = js.match(/function translateError[\s\S]*?\n}/);
+    assert.ok(table && fn, "translateError found");
+    const translateError = new Function(`${table[0]}\n${fn[0]}\nreturn translateError;`)() as (m: string) => string;
+    assert.equal(translateError("topic exists"), "Ese tema ya existe");
+    assert.equal(translateError("invalid query"), "Escribe un tema válido");
+  });
+
+  test("the Sugeridos empty states live in the view and the loader", () => {
+    const js = appJs();
+    assert.match(js, /suggestionsEmpty\.hidden = active\.length > 0/);
+    assert.match(js, /"Buscando videos para este tema…"/);
   });
 });
 

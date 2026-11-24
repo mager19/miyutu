@@ -13,6 +13,7 @@
       <h1 class="brand">mi<span>Yutu</span></h1>
       <nav class="tabs" id="tabs" aria-label="Vistas">
         <a href="#videos" data-view="videos">Videos</a>
+        <a href="#suggestions" data-view="suggestions">Sugeridos</a>
         <a href="#queue" data-view="queue">Descargas</a>
         <a href="#saved" data-view="saved">Guardados</a>
         <a href="#channels" data-view="channels">Canales</a>
@@ -112,6 +113,25 @@
             </section>
           </aside>
         </div>
+      </section>
+
+      <section id="view-suggestions" class="view" hidden>
+        <header class="page-head">
+          <h2>Sugeridos</h2>
+        </header>
+
+        <div class="panel add-panel topics-bar">
+          <form id="add-topic-form" class="inline-form">
+            <label class="sr-only" for="add-topic-query">Tema</label>
+            <input type="text" id="add-topic-query" placeholder="Escribe un tema" autocomplete="off">
+          </form>
+          <section class="topics-group" id="proposed-topics" hidden></section>
+          <section class="topics-group" id="active-topics" hidden></section>
+        </div>
+
+        <p id="suggestions-message" class="message" role="status" hidden></p>
+        <p id="suggestions-empty" class="empty" hidden></p>
+        <div id="suggestion-groups"></div>
       </section>
 
       <section id="view-queue" class="view" hidden>
