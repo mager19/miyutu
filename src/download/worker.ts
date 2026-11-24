@@ -10,7 +10,15 @@ import {
   resetInterrupted,
   setProgress,
 } from "../store/jobs.ts";
-import { buildYtDlpArgs, isCookieError, parseFinalPath, parseProgressLine, type RunYtDlp } from "./ytdlp.ts";
+import {
+  buildYtDlpArgs,
+  isCookieError,
+  parseFinalPath,
+  parseProgressLine,
+  parseTagsLine,
+  type RunYtDlp,
+} from "./ytdlp.ts";
+import { setVideoTags } from "../store/video-tags.ts";
 
 export type WorkerDeps = {
   db: DatabaseSync;
@@ -137,6 +145,7 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
 
       const attempt = async (cookiesBrowser: string) => {
         let finalPath: string | null = null;
+        let tags: string[] | null = null;
         let lastProgressAt = 0;
         const result = await run(buildYtDlpArgs(job, { ...baseArgs, cookiesBrowser }), (line) => {
           const progress = parseProgressLine(line);
@@ -147,16 +156,20 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
               lastProgressAt = t;
             }
           }
+          const tagsLine = parseTagsLine(line);
+          if (tagsLine !== null) {
+            tags = tagsLine;
+          }
           const fp = parseFinalPath(line);
           if (fp !== null) {
             finalPath = fp;
           }
         });
-        return { result, finalPath: finalPath as string | null };
+        return { result, finalPath: finalPath as string | null, tags: tags as string[] | null };
       };
 
       try {
-        let { result, finalPath } = await attempt(baseArgs.cookiesBrowser);
+        let { result, finalPath, tags } = await attempt(baseArgs.cookiesBrowser);
         let cookieNote = "";
 
         // Browser cookies unreadable (browser missing, privacy denial, keychain):
@@ -166,11 +179,17 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
           const reason = result.stderrTail.find((l) => /^ERROR:/.test(l)) ?? "cookies unavailable";
           log(`job ${job.id}: ${baseArgs.cookiesBrowser} cookies unavailable, retrying without cookies (${reason})`);
           cookieNote = `${reason}\nretried without cookies:\n`;
-          ({ result, finalPath } = await attempt("none"));
+          ({ result, finalPath, tags } = await attempt("none"));
         }
 
         if (result.code === 0 && finalPath !== null) {
           markDone(db, job.id, finalPath, now());
+          // Tag storage must never fail the job.
+          try {
+            setVideoTags(db, job.videoId, tags ?? [], now());
+          } catch (err) {
+            log(`tags failed for job ${job.id}: ${err instanceof Error ? err.message : String(err)}`);
+          }
           // Poster work runs in the background and never affects the job.
           const channelDir = dirname(dirname(finalPath));
           const jobId = job.id;

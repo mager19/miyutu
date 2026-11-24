@@ -44,6 +44,8 @@ export function buildYtDlpArgs(
     "-o",
     OUTPUT_TEMPLATE,
     "--print",
+    "after_move:MIYUTU_TAGS %(tags)j",
+    "--print",
     "after_move:MIYUTU_FILE %(filepath)s",
     job.url,
   ];
@@ -74,6 +76,25 @@ export function parseFinalPath(line: string): string | null {
   const prefix = "MIYUTU_FILE ";
   if (!line.startsWith(prefix)) return null;
   return line.slice(prefix.length);
+}
+
+/**
+ * Parse a MIYUTU_TAGS line. yt-dlp prints `NA` or `null` instead of JSON when the
+ * field is missing, so anything that is not a JSON array of strings becomes [].
+ */
+export function parseTagsLine(line: string): string[] | null {
+  const prefix = "MIYUTU_TAGS ";
+  if (!line.startsWith(prefix)) return null;
+  const payload = line.slice(prefix.length).trim();
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (Array.isArray(parsed) && parsed.every((t) => typeof t === "string")) {
+      return parsed as string[];
+    }
+  } catch {
+    // Not JSON (NA, garbage): treated as "no tags" below.
+  }
+  return [];
 }
 
 export type RunYtDlp = (

@@ -8,6 +8,7 @@ import {
   OUTPUT_TEMPLATE,
   parseFinalPath,
   parseProgressLine,
+  parseTagsLine,
 } from "./ytdlp.ts";
 
 test("buildYtDlpArgs adds --mark-watched only when enabled and cookies are in use", () => {
@@ -55,6 +56,34 @@ test("parse progress and final path", () => {
     "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [x].mp4",
   );
   assert.equal(parseProgressLine("[youtube] x: Downloading webpage"), null);
+});
+
+test("parseTagsLine parses the JSON array of tags", () => {
+  assert.deepEqual(parseTagsLine('MIYUTU_TAGS ["x","y"]'), ["x", "y"]);
+});
+
+test("parseTagsLine returns [] on NA, null or any non-array payload instead of throwing", () => {
+  assert.deepEqual(parseTagsLine("MIYUTU_TAGS NA"), []);
+  assert.deepEqual(parseTagsLine("MIYUTU_TAGS null"), []);
+  assert.deepEqual(parseTagsLine("MIYUTU_TAGS {\"a\":1}"), []);
+  assert.deepEqual(parseTagsLine("MIYUTU_TAGS "), []);
+});
+
+test("parseTagsLine returns null when the line has no MIYUTU_TAGS prefix", () => {
+  assert.equal(parseTagsLine("other"), null);
+  assert.equal(parseTagsLine("MIYUTU_FILE /Lib/x.mp4"), null);
+});
+
+test("buildYtDlpArgs prints tags before the file path", () => {
+  const a = buildYtDlpArgs(
+    { url: "https://youtu.be/x" },
+    { libraryRoot: "/Lib", maxHeight: 1080, cookiesBrowser: "none" },
+  );
+  assert.ok(a.includes("after_move:MIYUTU_TAGS %(tags)j"));
+  const tagsIdx = a.indexOf("after_move:MIYUTU_TAGS %(tags)j");
+  const fileIdx = a.indexOf("after_move:MIYUTU_FILE %(filepath)s");
+  assert.ok(tagsIdx >= 0, "missing tags print");
+  assert.ok(fileIdx > tagsIdx, "tags print must come before the file print");
 });
 
 function fakeChild() {

@@ -77,6 +77,17 @@ export function openDbSchema(db: DatabaseSync): void {
       PRIMARY KEY (saved_id, tag)
     );
 
+    CREATE TABLE IF NOT EXISTS video_tags (
+      video_id TEXT NOT NULL,
+      tag TEXT NOT NULL,
+      PRIMARY KEY (video_id, tag)
+    );
+
+    CREATE TABLE IF NOT EXISTS video_tags_checked (
+      video_id TEXT PRIMARY KEY,
+      checked_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS playback (
       job_id INTEGER PRIMARY KEY,
       position REAL NOT NULL,
