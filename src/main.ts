@@ -12,11 +12,15 @@ import { startPoller } from "./poller.ts";
 import { spawnYtDlp } from "./download/ytdlp.ts";
 import { startWorker } from "./download/worker.ts";
 import { backfillCovers, resolveChannelImage, writeCoversIfMissing } from "./download/cover.ts";
+import { backfillTags } from "./download/tag-backfill.ts";
+import { startSuggestionScheduler } from "./suggestions/scheduler.ts";
 import { buildServer } from "./server.ts";
 
 const { log, error } = createLogger(logDir());
 
 const now = (): Date => new Date();
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 function isAddrInUse(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as NodeJS.ErrnoException).code === "EADDRINUSE";
@@ -78,9 +82,11 @@ const db = openDb(dbPath());
 // EADDRINUSE exits below without ever starting them.
 type PollerHandle = ReturnType<typeof startPoller>;
 type WorkerHandle = ReturnType<typeof startWorker>;
+type SchedulerHandle = ReturnType<typeof startSuggestionScheduler>;
 
 let poller: PollerHandle | null = null;
 let worker: WorkerHandle | null = null;
+let scheduler: SchedulerHandle | null = null;
 
 const savedPosterAsset = fileURLToPath(new URL("../assets/guardados-poster.jpg", import.meta.url));
 
@@ -94,6 +100,20 @@ const app = buildServer({
   worker: {
     status: () => worker?.status() ?? { paused: null, current: null },
     kick: () => worker?.kick(),
+  },
+  suggestions: {
+    // The scheduler is only created after listen(), so a seed can arrive before
+    // it exists. A rejected or throwing seed must never crash the process
+    // (Node 22 exits on unhandled rejections), so both are logged and absorbed.
+    seed: (id) => {
+      try {
+        scheduler?.seed(id)?.catch((err: unknown) =>
+          log(`seed failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+      } catch (err: unknown) {
+        log(`seed failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
   },
   now,
   publicDir: fileURLToPath(new URL("../public", import.meta.url)),
@@ -109,6 +129,7 @@ async function shutdown(signal: string): Promise<void> {
   log(`received ${signal}, shutting down`);
   poller?.stop();
   worker?.stop();
+  scheduler?.stop();
   try {
     await app.close();
   } catch {
@@ -156,8 +177,14 @@ async function main(): Promise<void> {
     log,
   });
 
+  // Searches due topics now and then checks every hour (the scheduler default).
+  // Its per-topic errors are logged and recorded, never thrown.
+  scheduler = startSuggestionScheduler({ db, run: spawnYtDlp, now, log });
+
+  const settings = getSettings(db);
+
   // Plex covers for channel folders downloaded before covers existed (best effort).
-  const libraryRoot = getSettings(db).libraryRoot;
+  const libraryRoot = settings.libraryRoot;
   if (libraryRoot !== null && (await isWritableDir(libraryRoot))) {
     backfillCovers(
       libraryRoot,
@@ -170,6 +197,22 @@ async function main(): Promise<void> {
       })
       .catch((err: unknown) => log(`cover backfill failed: ${err instanceof Error ? err.message : String(err)}`));
   }
+
+  // Tags for videos downloaded before tags existed (best effort). It runs in
+  // the background, pauses between videos, and stops on shutdown.
+  backfillTags({
+    db,
+    run: spawnYtDlp,
+    now,
+    sleep,
+    log,
+    cookiesBrowser: settings.cookiesBrowser,
+    isStopped: () => shuttingDown,
+  })
+    .then((n) => {
+      if (n > 0) log(`stored tags for ${n} video(s)`);
+    })
+    .catch((err: unknown) => log(`tag backfill failed: ${err instanceof Error ? err.message : String(err)}`));
 
   log(`miYutu listening on port ${port}`);
   log(`Panel: http://localhost:${port}`);
