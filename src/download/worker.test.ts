@@ -9,6 +9,7 @@ import { upsertFeedEntry } from "../store/videos.ts";
 import type { FeedEntry } from "../youtube/feed.ts";
 import { startWorker } from "./worker.ts";
 import type { RunYtDlp } from "./ytdlp.ts";
+import { getVideoTags } from "../store/video-tags.ts";
 
 const NOW = new Date("2026-11-23T00:00:00Z");
 
@@ -165,6 +166,38 @@ test("success marks done with file path and writes poster", async () => {
   assert.equal(posterCalls.length, 1);
   assert.equal(posterCalls[0].channelDir, "/Lib/Channel One");
   assert.equal(posterCalls[0].imageUrl, "https://example.com/thumb.jpg");
+  worker.stop();
+});
+
+test("success marks done with file path and stores the tags printed by the run", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  const { run } = makeRun([
+    {
+      code: 0,
+      lines: [
+        "MIYUTU_PROGRESS  12.3%",
+        'MIYUTU_TAGS ["Viajes","BRASIL"]',
+        "MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4",
+      ],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done" && getVideoTags(db, "v1").length > 0);
+  assert.equal(getJob(db, job.id)?.filePath, "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4");
+  assert.deepEqual(getVideoTags(db, "v1"), ["brasil", "viajes"]);
   worker.stop();
 });
 
