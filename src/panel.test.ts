@@ -537,6 +537,18 @@ describe("panel", () => {
     assert.match(js, /suggestionsEmpty\.hidden = active\.length > 0/);
     assert.match(js, /"Buscando videos para este tema…"/);
   });
+
+  test("removing a topic's last suggestion card leaves an empty state", () => {
+    const js = appJs();
+    assert.match(js, /function removeSuggestionCard\(card\)/);
+    assert.match(js, /"No hay más sugerencias por ahora\."/);
+    assert.equal(js.match(/removeSuggestionCard\(card\);/g)?.length, 2, "Descargar and Descartar both use it");
+  });
+
+  test("the suggestion groups gap targets the container id", () => {
+    const css = readFileSync(join(import.meta.dirname, "..", "public", "styles.css"), "utf8");
+    assert.match(css, /#suggestion-groups \{/);
+  });
 });
 
 test("settings form has the 'mark as watched on YouTube' switch wired to markWatched", () => {

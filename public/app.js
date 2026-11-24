@@ -1573,7 +1573,7 @@ function suggestionCard(item) {
     setInert(download, true);
     try {
       await postJson("/api/jobs", { url: ytWatchUrl(item.videoId), source: "suggestion" });
-      card.remove();
+      removeSuggestionCard(card);
     } catch (err) {
       showMessage(suggestionsMessage, err.message, "error");
       setInert(download, false);
@@ -1607,7 +1607,7 @@ function suggestionCard(item) {
     setInert(discard, true);
     try {
       await postJson(`/api/suggestions/${encodeURIComponent(item.videoId)}/dismiss`, {});
-      card.remove();
+      removeSuggestionCard(card);
     } catch (err) {
       showMessage(suggestionsMessage, err.message, "error");
       setInert(discard, false);
@@ -1618,6 +1618,15 @@ function suggestionCard(item) {
   body.append(actions);
   card.append(body);
   return card;
+}
+
+// Removing the last card of a topic leaves an explicit empty state instead of a bare heading.
+function removeSuggestionCard(card) {
+  const grid = card.parentElement;
+  card.remove();
+  if (grid && grid.children.length === 0) {
+    grid.append(el("p", "group-empty", "No hay más sugerencias por ahora."));
+  }
 }
 
 function renderSuggestionGroups(groups) {
