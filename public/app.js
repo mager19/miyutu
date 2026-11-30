@@ -107,6 +107,10 @@ function timeAgo(iso) {
   const days = Math.floor(hours / 24);
   if (days < 30) return `hace ${days} d`;
   const months = Math.floor(days / 30);
+  if (months >= 12) {
+    const years = Math.max(1, Math.floor(days / 365));
+    return years === 1 ? "hace 1 año" : `hace ${years} años`;
+  }
   return months === 1 ? "hace 1 mes" : `hace ${months} meses`;
 }
 
@@ -1763,6 +1767,7 @@ function suggestionCard(item) {
   body.append(title);
 
   const parts = [];
+  if (item.publishedAt) parts.push(timeAgo(item.publishedAt));
   if (item.channelTitle) parts.push(item.channelTitle);
   if (item.duration !== null && item.duration !== undefined) parts.push(formatTime(item.duration));
   if (item.viewCount !== null && item.viewCount !== undefined) parts.push(formatViews(item.viewCount));
