@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, describe } from "node:test";
+import { createContext, runInContext } from "node:vm";
 import { buildServer } from "./server.ts";
 import { openDb } from "./db.ts";
 
@@ -399,6 +400,41 @@ describe("panel", () => {
     assert.match(js, /location\.hash = lastAppHash;/);
   });
 
+  test("served HTML loads watch-text.js before app.js, and watch-text.js is served", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    assert.match(r.body, /<script src="watch-text\.js" defer><\/script>/);
+    const watchText = r.body.indexOf("watch-text.js");
+    const appJsIndex = r.body.indexOf("app.js");
+    assert.ok(watchText >= 0 && appJsIndex >= 0 && watchText < appJsIndex, "watch-text.js loads before app.js");
+    const w = await app.inject({ method: "GET", url: "/watch-text.js" });
+    assert.equal(w.statusCode, 200);
+    assert.match(w.body, /WatchText/);
+  });
+
+  test("watch view holds chapters and description sections", async () => {
+    const app = makePanelApp();
+    const r = await app.inject({ method: "GET", url: "/" });
+    assert.match(r.body, /<section id="watch-chapters" hidden>/);
+    assert.match(r.body, /<section id="watch-description" hidden>/);
+    assert.match(r.body, />Capítulos<\/h3>/);
+    assert.match(r.body, />Descripción<\/h3>/);
+    assert.match(r.body, /id="watch-description-toggle"/);
+  });
+
+  test("app.js renders the watch details without innerHTML", () => {
+    const js = appJs();
+    const watch = js.slice(js.indexOf("const watchBack"), js.indexOf("const channelList"));
+    assert.ok(watch.length > 0, "watch section found");
+    assert.doesNotMatch(watch, /\.innerHTML|insertAdjacentHTML|outerHTML/);
+    assert.match(watch, /WatchText\.splitDescription/);
+    assert.match(watch, /WatchText\.currentChapterIndex/);
+    assert.match(watch, /renderWatchChapters\(/);
+    assert.match(watch, /renderWatchDescription\(/);
+    assert.match(watch, /noopener noreferrer/);
+    assert.match(watch, /DESCRIPTION_COLLAPSED_LINES = 6/);
+  });
+
   test("a failing continue-watching request does not break the Videos view", () => {
     assert.match(appJs(), /api\("\/api\/continue-watching"\)\.catch\(\(\) => \(\{ items: \[\] \}\)\)/);
   });
@@ -599,4 +635,26 @@ test("Descargas hides downloads whose file is gone and shows the publish age", (
   const js = appJs();
   assert.match(js, /jobs\.filter\(\(job\) => !job\.fileMissing\)/);
   assert.match(js, /`Publicado \$\{timeAgo\(job\.publishedAt\)\}`/);
+});
+
+test("watch chapters list is width-bounded and the highlight runs on render", () => {
+  const css = readFileSync(join(import.meta.dirname, "..", "public", "styles.css"), "utf8");
+  assert.match(css, /#watch-chapters ol \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+  const js = appJs();
+  assert.match(js, /function updateWatchChapterHighlight\(\)/);
+  assert.match(js, /watchChapters\.hidden = false;\s*updateWatchChapterHighlight\(\);/);
+  assert.match(js, /addEventListener\("timeupdate", updateWatchChapterHighlight\)/);
+});
+
+test("chapter highlight passes {start} objects to WatchText.currentChapterIndex", () => {
+  const source = readFileSync(join(import.meta.dirname, "..", "public", "watch-text.js"), "utf8");
+  const sandbox: Record<string, unknown> = {};
+  runInContext(source, createContext(sandbox));
+  const wt = sandbox.WatchText as { currentChapterIndex(c: unknown[], t: number): number };
+  // The contract: bare numbers are not chapters; objects with a numeric start are.
+  assert.equal(wt.currentChapterIndex([1, 80], 0), -1);
+  assert.equal(wt.currentChapterIndex([{ start: 0 }, { start: 80 }], 0), 0);
+  const js = appJs();
+  assert.match(js, /watchChapterEntries\.push\(\{ start: chapter\.start \}\)/);
+  assert.match(js, /currentChapterIndex\(watchChapterEntries,/);
 });

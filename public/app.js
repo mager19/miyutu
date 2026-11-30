@@ -1065,12 +1065,22 @@ const watchTitle = document.getElementById("watch-title");
 const watchChannel = document.getElementById("watch-channel");
 const watchTags = document.getElementById("watch-tags");
 const watchComment = document.getElementById("watch-comment");
+const watchChapters = document.getElementById("watch-chapters");
+const watchChaptersList = document.getElementById("watch-chapters-list");
+const watchDescription = document.getElementById("watch-description");
+const watchDescriptionText = document.getElementById("watch-description-text");
+const watchDescriptionToggle = document.getElementById("watch-description-toggle");
+
+// Number of description lines shown before "Mostrar más" collapses the rest.
+const DESCRIPTION_COLLAPSED_LINES = 6;
 
 const SAVE_INTERVAL_MS = 5000;
 
 let watchJobId = null; // job id currently open in the player, or null
 let watchResumeAt = 0; // position to seek to once the metadata is known
 let watchSaveTimer = null;
+let watchChapterEntries = []; // {start} entries of the chapters currently rendered
+let watchChapterIndex = -1; // last chapter highlighted under the playhead
 
 watchBack.setAttribute("aria-label", "Volver a la vista anterior");
 // Remember the last non-watch view so "Volver" never leaves the app, even
@@ -1169,6 +1179,129 @@ function reportWatchProgress({ ended = false, keepalive = false } = {}) {
   }).catch(() => {});
 }
 
+// ------------------------------------------------------------ watch details
+
+// Reset both detail sections: they start hidden and are rebuilt only from the
+// job's `details` payload.
+function resetWatchDetails() {
+  watchChapterEntries = [];
+  watchChapterIndex = -1;
+  watchChapters.hidden = true;
+  watchChaptersList.replaceChildren();
+  watchDescription.hidden = true;
+  watchDescription.classList.remove("is-expanded");
+  watchDescriptionText.replaceChildren();
+  watchDescriptionToggle.hidden = true;
+  watchDescriptionToggle.setAttribute("aria-expanded", "false");
+  watchDescriptionToggle.textContent = "Mostrar más";
+}
+
+// Each chapter is a button showing its timestamp and title; a click seeks to
+// the chapter start and plays.
+function renderWatchChapters(chapters) {
+  watchChapterEntries = [];
+  watchChapterIndex = -1;
+  watchChaptersList.replaceChildren();
+  if (!Array.isArray(chapters) || chapters.length === 0) {
+    watchChapters.hidden = true;
+    return;
+  }
+  for (const chapter of chapters) {
+    if (!chapter || typeof chapter.start !== "number" || !Number.isFinite(chapter.start)) continue;
+    const label = formatTime(chapter.start);
+    const title = typeof chapter.title === "string" ? chapter.title : "";
+    const button = el("button", "watch-chapter-button");
+    button.type = "button";
+    button.append(
+      el("span", "watch-chapter-time", label),
+      el("span", "watch-chapter-title", title),
+    );
+    button.setAttribute("aria-label", `${label}: ${title}`);
+    button.addEventListener("click", () => {
+      watchVideo.currentTime = chapter.start;
+      watchVideo.play().catch(() => {});
+    });
+    const item = el("li", "watch-chapter-item");
+    item.append(button);
+    watchChaptersList.append(item);
+    watchChapterEntries.push({ start: chapter.start });
+  }
+  if (watchChapterEntries.length === 0) {
+    watchChapters.hidden = true;
+  } else {
+    watchChapters.hidden = false;
+    updateWatchChapterHighlight(); // highlight the opening chapter before playback
+  }
+}
+
+// Build the description as text nodes, safe http(s) links and seek buttons.
+// The description is untrusted, so it never touches innerHTML.
+function renderWatchDescription(description) {
+  watchDescriptionText.replaceChildren();
+  watchDescriptionToggle.hidden = true;
+  if (typeof description !== "string" || description.trim() === "") {
+    watchDescription.hidden = true;
+    return;
+  }
+  watchDescription.hidden = false;
+  const segments = globalThis.WatchText.splitDescription(description);
+  for (const segment of segments) {
+    if (segment.type === "text") {
+      watchDescriptionText.append(document.createTextNode(segment.value));
+    } else if (segment.type === "link") {
+      const link = el("a", "watch-description-link", segment.value);
+      link.setAttribute("href", segment.href);
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      watchDescriptionText.append(link);
+    } else if (segment.type === "time") {
+      const button = el("button", "watch-timestamp", segment.value);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        watchVideo.currentTime = segment.seconds;
+        watchVideo.play().catch(() => {});
+      });
+      watchDescriptionText.append(button);
+    }
+  }
+  updateWatchDescriptionToggle();
+}
+
+// Show "Mostrar más" only when the collapsed text actually overflows.
+function updateWatchDescriptionToggle() {
+  watchDescriptionText.style.setProperty("--watch-description-lines", String(DESCRIPTION_COLLAPSED_LINES));
+  const overflows = watchDescriptionText.scrollHeight > watchDescriptionText.clientHeight;
+  watchDescriptionToggle.hidden = !overflows;
+}
+
+function renderWatchDetails(details) {
+  if (!details) return; // both sections stay hidden (the reset state)
+  renderWatchChapters(details.chapters);
+  renderWatchDescription(details.description);
+}
+
+// Keep the current chapter highlighted; write to the DOM only when the index
+// actually changes so timeupdate does not thrash the layout.
+function updateWatchChapterHighlight() {
+  const index = globalThis.WatchText.currentChapterIndex(watchChapterEntries, watchVideo.currentTime);
+  if (index === watchChapterIndex) return;
+  watchChapterIndex = index;
+  const buttons = watchChaptersList.querySelectorAll(".watch-chapter-button");
+  buttons.forEach((button, i) => {
+    if (i === index) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  });
+}
+
+watchVideo.addEventListener("timeupdate", updateWatchChapterHighlight);
+
+// "Mostrar más" / "Mostrar menos" flips the collapsed clamp on the description.
+watchDescriptionToggle.addEventListener("click", () => {
+  const expanded = watchDescription.classList.toggle("is-expanded");
+  watchDescriptionToggle.setAttribute("aria-expanded", String(expanded));
+  watchDescriptionToggle.textContent = expanded ? "Mostrar menos" : "Mostrar más";
+});
+
 async function openWatch(jobId) {
   watchJobId = jobId;
   stopWatchSaveTimer();
@@ -1177,6 +1310,7 @@ async function openWatch(jobId) {
   watchChannel.textContent = "";
   watchTags.replaceChildren();
   watchComment.textContent = "";
+  resetWatchDetails();
   watchResumeAt = 0;
   try {
     const { job } = await api(`/api/jobs/${jobId}`);
@@ -1185,6 +1319,7 @@ async function openWatch(jobId) {
     watchChannel.textContent = job.channelTitle ?? "Canal desconocido";
     watchTags.replaceChildren(...(job.saved ? job.saved.tags.map((tag) => el("span", "tag", tag)) : []));
     watchComment.textContent = job.saved?.comment ?? "";
+    renderWatchDetails(job.details);
     if (!job.fileExists) {
       showMessage(watchMessage, "El archivo ya no existe", "error");
       return;
