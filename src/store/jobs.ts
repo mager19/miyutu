@@ -14,6 +14,8 @@ export type Job = {
   progress: number;
   error: string | null;
   filePath: string | null;
+  /** When the video was published: the upload date in the file name, else the feed's date. */
+  publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -37,9 +39,17 @@ type JobRow = {
   progress: number;
   error: string | null;
   file_path: string | null;
+  feed_published_at: string | null;
   created_at: string;
   updated_at: string;
 };
+
+/** The yt-dlp output template names files `<channel> - YYYY-MM-DD - <title> [<id>].<ext>`. */
+function uploadDateFromPath(filePath: string | null): string | null {
+  if (filePath === null) return null;
+  const match = / - (\d{4}-\d{2}-\d{2}) - [^/]*$/.exec(filePath);
+  return match ? match[1] : null;
+}
 
 function toJob(row: JobRow): Job {
   return {
@@ -53,12 +63,15 @@ function toJob(row: JobRow): Job {
     progress: Number(row.progress),
     error: row.error,
     filePath: row.file_path,
+    publishedAt: uploadDateFromPath(row.file_path) ?? row.feed_published_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-const COLUMNS = "id, video_id, url, title, channel_title, source, status, progress, error, file_path, created_at, updated_at";
+const COLUMNS = `id, video_id, url, title, channel_title, source, status, progress, error, file_path,
+  (SELECT published_at FROM videos WHERE videos.id = jobs.video_id) AS feed_published_at,
+  created_at, updated_at`;
 
 function getJobRow(db: DatabaseSync, id: number): JobRow | undefined {
   return db.prepare(`SELECT ${COLUMNS} FROM jobs WHERE id = ?`).get(id) as JobRow | undefined;

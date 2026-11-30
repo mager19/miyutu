@@ -559,6 +559,24 @@ test("settings form has the 'mark as watched on YouTube' switch wired to markWat
   assert.match(js, /getElementById\("set-mark-watched"\)\.checked = .*markWatched/);
   assert.match(js, /markWatched: document\.getElementById\("set-mark-watched"\)\.checked/);
 });
+test("Descargas cards offer a two-step Eliminar that deletes the file, except for saved videos", () => {
+  const js = appJs();
+  assert.match(js, /actions\.append\(\.\.\.deleteFileControls\(job\)\);/);
+  assert.match(js, /api\(`\/api\/jobs\/\$\{job\.id\}\/file`, \{ method: "DELETE" \}\)/);
+  assert.match(js, /hint\.textContent = "Se borra del disco para siempre";/);
+  const saveBranch = js.match(/if \(job\.savedId\) \{[\s\S]*?\} else \{[\s\S]*?\n    \}/);
+  assert.ok(saveBranch, "done job actions branch on savedId");
+  assert.doesNotMatch(saveBranch[0].split("} else {")[0], /deleteFileControls/);
+});
+
+test("Descargas refreshes every 30 s only while something is queued or downloading, and skips unchanged redraws", () => {
+  const js = appJs();
+  assert.match(js, /const QUEUE_POLL_MS = 30_000;/);
+  assert.match(js, /document\.visibilityState === "visible" && queueHasActive/);
+  assert.match(js, /job\.status === "pending" \|\| job\.status === "downloading"/);
+  assert.match(js, /if \(signature !== queueSignature\)/);
+});
+
 test("Sugeridos titles the home feed group Para ti and explains feed errors", () => {
   const js = appJs();
   assert.match(js, /const isFeed = topic\.origin === "feed";/);
@@ -566,3 +584,10 @@ test("Sugeridos titles the home feed group Para ti and explains feed errors", ()
   assert.match(js, /No se pudo leer tu inicio de YouTube/);
 });
 
+test("Descargas hides downloads whose file is gone and shows the publish age", () => {
+  const html = readFileSync(join(import.meta.dirname, "..", "public", "index.html"), "utf8");
+  assert.doesNotMatch(html, /queue-clear/);
+  const js = appJs();
+  assert.match(js, /jobs\.filter\(\(job\) => !job\.fileMissing\)/);
+  assert.match(js, /`Publicado \$\{timeAgo\(job\.publishedAt\)\}`/);
+});

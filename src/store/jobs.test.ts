@@ -161,3 +161,21 @@ test("listJobs puts pending and downloading first, then done and failed by most 
     ],
   );
 });
+
+test("publishedAt comes from the upload date in the downloaded file name", () => {
+  const db = freshDb();
+  const { job } = enqueue(db, { videoId: "v1", url: "u", source: "extension" }, NOW);
+  assert.equal(getJob(db, job.id)?.publishedAt, null);
+  markDone(db, job.id, "/lib/Chan/Season 2026/Chan - 2026-11-20 - Title [v1].mp4", NOW);
+  assert.equal(getJob(db, job.id)?.publishedAt, "2026-11-20");
+});
+
+test("publishedAt falls back to the feed's published date while there is no file", () => {
+  const db = freshDb();
+  db.prepare(
+    "INSERT INTO videos(id, channel_id, title, published_at, thumbnail_url, is_short, first_seen_at) VALUES (?,?,?,?,?,?,?)",
+  ).run("v1", "c1", "T", "2026-11-19T10:00:00+00:00", null, 0, NOW.toISOString());
+  const { job } = enqueue(db, { videoId: "v1", url: "u", source: "inbox" }, NOW);
+  assert.equal(job.publishedAt, "2026-11-19T10:00:00+00:00");
+  assert.equal(listJobs(db)[0].publishedAt, "2026-11-19T10:00:00+00:00");
+});

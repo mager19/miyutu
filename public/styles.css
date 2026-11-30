@@ -810,51 +810,85 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 
 /* ------------------------------------------------------------- queue view */
 
-.job-list { display: grid; gap: 12px; }
+/* Downloads use the same column track as the Videos grids: YouTube-style
+   cards with the 16:9 thumbnail on top and the details underneath. */
+.job-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px 18px;
+}
 
 .job {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    "thumb head"
-    "thumb channel"
-    "thumb progress"
-    "thumb error"
-    "thumb action";
-  grid-template-rows: auto auto auto auto 1fr;
-  column-gap: 18px;
+    "thumb"
+    "head"
+    "channel"
+    "progress"
+    "error"
+    "action";
+  grid-template-rows: auto auto auto auto auto 1fr;
   row-gap: 6px;
-  padding: 14px;
+  min-width: 0;
+  padding: 10px 10px 14px;
   background: var(--raised);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-raised);
+  animation: rise 0.55s var(--ease-out) both;
 }
 
 .job-thumb {
   grid-area: thumb;
+  position: relative;
   display: block;
   aspect-ratio: 16 / 9;
-  border-radius: var(--r-sm);
+  margin-bottom: 6px;
+  border-radius: var(--r-md);
   overflow: hidden;
   background: var(--raised-2);
 }
 
-.job-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.job-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.6s var(--ease-out);
+}
 
-.job-head { grid-area: head; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.job:hover .job-thumb img { transform: scale(1.035); }
 
-.job-title { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+/* Status of jobs that are not done yet sits on the thumbnail, like YouTube's badges. */
+.job-thumb .chip {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  box-shadow: 0 6px 14px -6px rgba(0, 0, 0, 0.6);
+}
 
-.job-channel { grid-area: channel; margin: 0; color: var(--muted); font-size: 13px; }
+.job-head { grid-area: head; padding: 0 4px; }
 
-.job .progress { grid-area: progress; margin-top: 4px; max-width: 520px; }
+.job-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.job-channel { grid-area: channel; margin: 0; padding: 0 4px; color: var(--muted); font-size: 13px; }
+
+.job .progress { grid-area: progress; margin: 4px 4px 0; }
 
 .job-done .progress { display: none; }
 .job-failed .progress-fill { background: var(--danger); }
 
 .job-error {
   grid-area: error;
-  margin: 4px 0 0;
+  margin: 4px 4px 0;
   padding: 10px 12px;
   border-radius: var(--r-sm);
   background: var(--danger-soft);
@@ -864,7 +898,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
   overflow-wrap: anywhere;
 }
 
-.job > .btn { grid-area: action; justify-self: start; margin-top: 6px; }
+.job > .btn { grid-area: action; align-self: end; justify-self: start; margin: 6px 4px 0; }
 
 .chip-pending,
 .chip-downloading,
@@ -886,12 +920,18 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 /* Actions row of a done job: Ver + Guardar / Guardado badge side by side. */
 .job-actions {
   grid-area: action;
+  align-self: end;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  margin: 6px 4px 0;
 }
+
+/* Eliminar sits at the far end; its confirmation hint takes its own line. */
+.job-actions .btn-danger { margin-left: auto; }
+.job-actions .confirm-hint { order: 3; flex: 1 1 100%; }
+.job-actions .confirm-hint:empty { display: none; }
 
 /* Badge on done jobs that are already in Guardados. */
 .job .saved-badge {
@@ -1274,7 +1314,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
   font-weight: 600;
 }
 
-.job > .playback-progress { grid-area: progress; margin-top: 4px; max-width: 520px; }
+.job > .playback-progress { grid-area: progress; margin: 4px 4px 0; }
 
 .tile .playback-progress { padding: 0 2px; }
 
@@ -1483,7 +1523,12 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
   .app { margin: 24px; }
 }
 
+@media (max-width: 1100px) {
+  .job-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 760px) {
+  .job-list { grid-template-columns: minmax(0, 1fr); }
   :root { --gutter: 16px; }
 
   .app { margin: 0; min-height: 100vh; border-radius: 0; box-shadow: none; }
@@ -1502,10 +1547,6 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
   }
   .chip-group-sort { margin-left: 0; padding-right: 20px; }
   .chip-select select { max-width: 170px; }
-
-  .job { grid-template-columns: 96px minmax(0, 1fr); column-gap: 12px; }
-  .job-head { flex-direction: column; gap: 6px; }
-  .job-title { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
   .channel-card { padding: 16px; }
   .channel-head { flex-wrap: wrap; }

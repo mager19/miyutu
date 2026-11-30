@@ -35,6 +35,9 @@ const SERVER_MESSAGES = [
   ["original path occupied", "Ya existe un archivo en la carpeta original"],
   ["topic exists", "Ese tema ya existe"],
   ["invalid query", "Escribe un tema válido"],
+  ["video is saved", "Este video está en Guardados; quítalo de Guardados antes de eliminarlo"],
+  ["video not downloaded", "El video todavía no se ha descargado"],
+  ["file is outside the library", "El archivo está fuera de la carpeta de la biblioteca; no se borró"],
   ["the home feed needs browser cookies (set them in Ajustes)", "hace falta leer las cookies del navegador (configúralo en Ajustes)"],
 ];
 
@@ -636,6 +639,9 @@ const jobList = document.getElementById("job-list");
 const queueMessage = document.getElementById("queue-message");
 const queueBanner = document.getElementById("queue-banner");
 const queueEmpty = document.getElementById("queue-empty");
+// Last rendered job list and whether it had queued or downloading jobs.
+let queueSignature = null;
+let queueHasActive = false;
 
 const STATUS_LABELS = {
   pending: "En cola",
@@ -651,16 +657,22 @@ function statusChip(status) {
 function jobRow(job) {
   const row = el("article", `job job-${job.status}`);
 
+  // Done is the normal state of this list, so only the other states get a
+  // badge, over the thumbnail.
   const media = el("span", "job-thumb");
   media.append(thumbNode(ytThumbUrl(job.videoId)));
+  if (job.status !== "done") media.append(statusChip(job.status));
   row.append(media);
 
   const head = el("div", "job-head");
-  head.append(el("span", "job-title", job.title ?? job.videoId));
-  head.append(statusChip(job.status));
+  const title = el("span", "job-title", job.title ?? job.videoId);
+  title.setAttribute("title", job.title ?? job.videoId);
+  head.append(title);
   row.append(head);
 
-  if (job.channelTitle) row.append(el("p", "job-channel", job.channelTitle));
+  // Channel and how long ago the video was published, so old videos stand out.
+  const details = [job.channelTitle, job.publishedAt ? `Publicado ${timeAgo(job.publishedAt)}` : null].filter(Boolean);
+  if (details.length > 0) row.append(el("p", "job-channel", details.join(" · ")));
 
   const bar = el("div", "progress");
   const fill = el("div", "progress-fill");
@@ -706,11 +718,55 @@ function jobRow(job) {
       save.setAttribute("aria-label", `Guardar: ${job.title ?? job.videoId}`);
       save.addEventListener("click", () => openSavedForm("save", job));
       actions.append(save);
+      actions.append(...deleteFileControls(job));
     }
     row.append(actions);
   }
 
   return row;
+}
+
+// "Eliminar" deletes the video file for good, behind the same inline two-step
+// confirmation as Guardados. Saved videos never get it: they were kept on purpose.
+function deleteFileControls(job) {
+  const name = job.title ?? job.videoId;
+  const remove = el("button", "btn btn-danger", "Eliminar");
+  remove.type = "button";
+  remove.setAttribute("aria-label", `Eliminar del disco: ${name}`);
+  const hint = el("span", "confirm-hint");
+  hint.setAttribute("role", "status");
+  let disarmTimer = null;
+  const disarm = () => {
+    clearTimeout(disarmTimer);
+    disarmTimer = null;
+    remove.classList.remove("is-confirming");
+    remove.textContent = "Eliminar";
+    remove.setAttribute("aria-label", `Eliminar del disco: ${name}`);
+    hint.textContent = "";
+  };
+  remove.addEventListener("click", async () => {
+    if (isInert(remove)) return;
+    if (disarmTimer === null) {
+      remove.classList.add("is-confirming");
+      remove.textContent = "Confirmar";
+      remove.setAttribute("aria-label", `Confirmar: eliminar del disco ${name}`);
+      hint.textContent = "Se borra del disco para siempre";
+      disarmTimer = setTimeout(disarm, 4000);
+      return;
+    }
+    clearTimeout(disarmTimer);
+    setInert(remove, true);
+    try {
+      await api(`/api/jobs/${job.id}/file`, { method: "DELETE" });
+      loadQueue().catch(() => {});
+    } catch (err) {
+      disarm();
+      showMessage(queueMessage, err.message, "error");
+      setInert(remove, false);
+    }
+  });
+  remove.addEventListener("blur", () => { if (disarmTimer !== null) disarm(); });
+  return [hint, remove];
 }
 
 async function loadQueue() {
@@ -722,24 +778,37 @@ async function loadQueue() {
     } else {
       queueBanner.hidden = true;
     }
-    jobList.replaceChildren(...jobs.map(jobRow));
-    queueEmpty.hidden = jobs.length > 0;
+    // Downloads whose file was deleted from disk leave the list; the job row
+    // stays in the database so the video is never downloaded twice.
+    const visible = jobs.filter((job) => !job.fileMissing);
+    queueHasActive = visible.some((job) => job.status === "pending" || job.status === "downloading");
+    // Rebuilding the cards replays their entrance animation and reloads the
+    // thumbnails, so only redraw when something actually changed.
+    const signature = JSON.stringify(visible);
+    if (signature !== queueSignature) {
+      queueSignature = signature;
+      jobList.replaceChildren(...visible.map(jobRow));
+    }
+    queueEmpty.hidden = visible.length > 0;
   } catch {
     // Transient polling errors are silently ignored; the next tick retries.
   }
 }
 
-// Poll every 3 s while the queue tab is open and the tab is visible.
+// While the queue tab is open and visible, refresh every 30 s, but only when
+// something is queued or downloading; finished lists stay still. Entering the
+// tab always loads once, which also drops downloads deleted from disk.
 // The timer is created on entry and cleared on leave, not just skipped.
+const QUEUE_POLL_MS = 30_000;
 let queueTimer = null;
 
 function startQueuePolling() {
   if (queueTimer === null) {
     queueTimer = setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && queueHasActive) {
         loadQueue();
       }
-    }, 3000);
+    }, QUEUE_POLL_MS);
   }
 }
 

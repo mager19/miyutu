@@ -3,7 +3,7 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { XMLParser } from "fast-xml-parser";
 import type { DatabaseSync } from "node:sqlite";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import {
   deleteSaved,
@@ -26,6 +26,7 @@ import {
 } from "./store/playback.ts";
 import { parseRange, contentTypeFor } from "./http/range.ts";
 import { ensureSavedPoster, FileMoveError, moveWithThumbnail, savedTargetPath } from "./library/saved-files.ts";
+import { DeleteDownloadError, deleteDownload } from "./library/delete-download.ts";
 import type { FetchText } from "./youtube/feed.ts";
 import { channelFeedUrl, HttpError } from "./youtube/feed.ts";
 import { parseChannelPage } from "./youtube/channel-page.ts";
@@ -282,8 +283,50 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         ...job,
         savedId: savedIds.get(job.id) ?? null,
         playback: playbackPayload(playbackMap.get(job.id) ?? null),
+        // A done download whose file the owner deleted from disk.
+        fileMissing: job.status === "done" && (job.filePath === null || !existsSync(job.filePath)),
       })),
     );
+  });
+
+  // Permanently deletes a downloaded video and its thumbnail. The job row stays,
+  // so the video is never downloaded again; Descargas hides it as fileMissing.
+  app.delete("/api/jobs/:id/file", async (request, reply) => {
+    const address = clientIp(request);
+    if (!isLoopback(address)) {
+      return reply.status(403).send({ error: "forbidden" });
+    }
+
+    const idParam = (request.params as { id: string }).id;
+    if (!/^\d+$/.test(idParam)) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    const job = getJob(db, Number(idParam));
+    if (!job) {
+      return reply.status(404).send({ error: "not found" });
+    }
+    if (job.status !== "done" || job.filePath === null) {
+      return badRequest(reply, "video not downloaded");
+    }
+    if (savedIdsByJobId(db).has(job.id)) {
+      return reply.status(409).send({ error: "video is saved" });
+    }
+    const libraryRoot = getSettings(db).libraryRoot;
+    if (!libraryRoot) {
+      return badRequest(reply, "library root not set");
+    }
+
+    try {
+      await deleteDownload(libraryRoot, job.filePath);
+    } catch (err) {
+      if (err instanceof DeleteDownloadError) {
+        if (err.code === "missing") return reply.send({ ok: true });
+        if (err.code === "saved") return reply.status(409).send({ error: "video is saved" });
+        return badRequest(reply, "file is outside the library");
+      }
+      throw err;
+    }
+    return reply.send({ ok: true });
   });
 
   app.get("/api/jobs/:id", async (request, reply) => {

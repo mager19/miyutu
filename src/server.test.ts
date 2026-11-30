@@ -344,6 +344,34 @@ describe("buildServer", () => {
     assert.equal(retried.json().status, "pending");
   });
 
+  test("GET /api/jobs flags done jobs whose file was deleted from disk", async () => {
+    const harness = makeApp(db);
+    const t = new Date("2026-11-23T00:00:00Z");
+    const dir = mkdtempSync(join(tmpdir(), "miyutu-jobs-"));
+    try {
+      const kept = join(dir, "C - 2026-11-20 - Kept [k1].mp4");
+      writeFileSync(kept, "x");
+      const keptJob = enqueue(db, { videoId: "k1", url: "https://youtu.be/k1", source: "panel" }, t).job;
+      const goneJob = enqueue(db, { videoId: "g1", url: "https://youtu.be/g1", source: "panel" }, t).job;
+      const pendingJob = enqueue(db, { videoId: "p1", url: "https://youtu.be/p1", source: "panel" }, t).job;
+      markDone(db, keptJob.id, kept, t);
+      markDone(db, goneJob.id, join(dir, "C - 2026-11-19 - Gone [g1].mp4"), t);
+
+      const jobs = (await harness.app.inject({ method: "GET", url: "/api/jobs" })).json() as Array<{
+        id: number;
+        fileMissing: boolean;
+        publishedAt: string | null;
+      }>;
+      const byId = new Map(jobs.map((j) => [j.id, j]));
+      assert.equal(byId.get(keptJob.id)?.fileMissing, false);
+      assert.equal(byId.get(keptJob.id)?.publishedAt, "2026-11-20");
+      assert.equal(byId.get(goneJob.id)?.fileMissing, true);
+      assert.equal(byId.get(pendingJob.id)?.fileMissing, false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("POST /api/refresh returns result and 500 on poller rejection", async () => {
     const harness = makeApp(db);
     harness.refreshResult = { channelsOk: 3, channelsFailed: 1, inboxQueued: 2 };
@@ -451,6 +479,106 @@ describe("buildServer", () => {
     assert.equal(r.json().downloadsPaused, "library root not set");
     assert.equal(r.json().currentJobId, null);
     assert.equal(r.json().pendingCount, 0);
+  });
+
+  test("DELETE /api/jobs/:id/file deletes a downloaded video for good and keeps the job row", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+    try {
+      const put = await harness.app.inject({
+        method: "PUT",
+        url: "/api/settings",
+        payload: { libraryRoot },
+        remoteAddress: "127.0.0.1",
+      });
+      assert.equal(put.statusCode, 200);
+
+      const season = join(libraryRoot, "Chan", "Season 2026");
+      mkdirSync(season, { recursive: true });
+      const video = join(season, "Chan - 2026-11-20 - T [del1].mp4");
+      const thumb = join(season, "Chan - 2026-11-20 - T [del1].jpg");
+      writeFileSync(video, "video");
+      writeFileSync(thumb, "thumb");
+      const t = new Date("2026-11-23T00:00:00Z");
+      const { job } = enqueue(db, { videoId: "del1", url: "https://youtu.be/del1", source: "panel" }, t);
+      markDone(db, job.id, video, t);
+
+      const remote = await harness.app.inject({
+        method: "DELETE",
+        url: `/api/jobs/${job.id}/file`,
+        remoteAddress: "192.168.1.50",
+      });
+      assert.equal(remote.statusCode, 403);
+      assert.ok(existsSync(video), "a request from another device deletes nothing");
+
+      const ok = await harness.app.inject({
+        method: "DELETE",
+        url: `/api/jobs/${job.id}/file`,
+        remoteAddress: "127.0.0.1",
+      });
+      assert.equal(ok.statusCode, 200);
+      assert.deepEqual(ok.json(), { ok: true });
+      assert.ok(!existsSync(video));
+      assert.ok(!existsSync(thumb));
+
+      const listed = (await harness.app.inject({ method: "GET", url: "/api/jobs" })).json() as Array<{
+        id: number;
+        fileMissing: boolean;
+      }>;
+      assert.equal(listed.find((j) => j.id === job.id)?.fileMissing, true, "the row stays so it is never re-downloaded");
+
+      const again = await harness.app.inject({
+        method: "DELETE",
+        url: `/api/jobs/${job.id}/file`,
+        remoteAddress: "127.0.0.1",
+      });
+      assert.equal(again.statusCode, 200, "deleting an already deleted file is a no-op");
+    } finally {
+      rmSync(libraryRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("DELETE /api/jobs/:id/file refuses unknown, unfinished, saved and out-of-library jobs", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-lib-"));
+    const outside = mkdtempSync(join(tmpdir(), "miyutu-outside-"));
+    try {
+      await harness.app.inject({ method: "PUT", url: "/api/settings", payload: { libraryRoot }, remoteAddress: "127.0.0.1" });
+      const t = new Date("2026-11-23T00:00:00Z");
+      const del = (id: number | string) =>
+        harness.app.inject({ method: "DELETE", url: `/api/jobs/${id}/file`, remoteAddress: "127.0.0.1" });
+
+      assert.equal((await del(999)).statusCode, 404);
+      assert.equal((await del("abc")).statusCode, 404);
+
+      const pending = enqueue(db, { videoId: "p9", url: "https://youtu.be/p9", source: "panel" }, t).job;
+      const notDone = await del(pending.id);
+      assert.equal(notDone.statusCode, 400);
+      assert.match(notDone.json().error, /not downloaded/);
+
+      const savedDir = join(libraryRoot, "Guardados", "Chan");
+      mkdirSync(savedDir, { recursive: true });
+      const savedVideo = join(savedDir, "Chan - 2026-11-20 - S [s9].mp4");
+      writeFileSync(savedVideo, "video");
+      const savedJob = enqueue(db, { videoId: "s9", url: "https://youtu.be/s9", source: "panel" }, t).job;
+      markDone(db, savedJob.id, savedVideo, t);
+      const saved = await del(savedJob.id);
+      assert.equal(saved.statusCode, 409);
+      assert.match(saved.json().error, /video is saved/);
+      assert.ok(existsSync(savedVideo));
+
+      const strayVideo = join(outside, "Stray [o9].mp4");
+      writeFileSync(strayVideo, "video");
+      const strayJob = enqueue(db, { videoId: "o9", url: "https://youtu.be/o9", source: "panel" }, t).job;
+      markDone(db, strayJob.id, strayVideo, t);
+      const stray = await del(strayJob.id);
+      assert.equal(stray.statusCode, 400);
+      assert.match(stray.json().error, /outside the library/);
+      assert.ok(existsSync(strayVideo));
+    } finally {
+      rmSync(libraryRoot, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   test("POST /api/saved saves a done job and GET /api/jobs shows savedId", async () => {
