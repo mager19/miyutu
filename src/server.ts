@@ -48,6 +48,7 @@ import {
   type TopicStatus,
 } from "./store/topics.ts";
 import { dismissSuggestion, listSuggestions } from "./store/suggestions.ts";
+import { getVideoDetails } from "./store/video-details.ts";
 
 export type ServerDeps = {
   db: DatabaseSync;
@@ -351,6 +352,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         resumeAt: resumePosition(playback),
         saved: saved ? { id: saved.id, tags: saved.tags, comment: saved.comment } : null,
         fileExists: await fileExists(job.filePath),
+        details: getVideoDetails(db, job.videoId),
       },
     });
   });

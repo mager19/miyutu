@@ -10,6 +10,7 @@ import { addChannel } from "./store/channels.ts";
 import { upsertFeedEntry } from "./store/videos.ts";
 import { enqueue, markDone, markFailed } from "./store/jobs.ts";
 import { setVideoTags } from "./store/video-tags.ts";
+import { setVideoDetails } from "./store/video-details.ts";
 import { insertSuggestions, type SearchResult } from "./store/suggestions.ts";
 import { activateQuery, ensureFeedTopic } from "./store/topics.ts";
 import type { FeedEntry } from "./youtube/feed.ts";
@@ -1282,6 +1283,118 @@ describe("media and playback routes", () => {
     assert.equal(badId.json().error, "not found");
 
     rmSync(libraryRoot, { recursive: true, force: true });
+  });
+
+  test("GET /api/jobs/:id returns the stored details of the video", async () => {
+    const harness = makeApp(db);
+    const t = new Date("2026-11-23T00:00:00Z");
+    const { job } = enqueue(
+      db,
+      { videoId: "details", url: "https://youtu.be/details", source: "panel" },
+      t,
+    );
+
+    const stored = {
+      description: "Intro\n00:05 Chapter one with a \"quote\"",
+      chapters: [
+        { start: 5, end: 70, title: "Chapter one" },
+        { start: 70, end: null, title: "Chapter two" },
+      ],
+    };
+    setVideoDetails(db, job.videoId, stored, t);
+
+    const r = await harness.app.inject({ method: "GET", url: `/api/jobs/${job.id}` });
+    assert.equal(r.statusCode, 200);
+    assert.deepStrictEqual(r.json().job.details, stored);
+  });
+
+  test("GET /api/jobs/:id returns details null when the video has no details row", async () => {
+    const harness = makeApp(db);
+    const t = new Date("2026-11-23T00:00:00Z");
+    const { job: withDetails } = enqueue(
+      db,
+      { videoId: "has-details", url: "https://youtu.be/has-details", source: "panel" },
+      t,
+    );
+    const { job: withoutDetails } = enqueue(
+      db,
+      { videoId: "no-details", url: "https://youtu.be/no-details", source: "panel" },
+      t,
+    );
+    setVideoDetails(db, withDetails.videoId, { description: "text", chapters: [] }, t);
+
+    const r = await harness.app.inject({ method: "GET", url: `/api/jobs/${withoutDetails.id}` });
+    assert.equal(r.statusCode, 200);
+    assert.equal(r.json().job.details, null);
+  });
+
+  test("GET /api/jobs/:id keeps every existing field unchanged", async () => {
+    const harness = makeApp(db);
+    const libraryRoot = mkdtempSync(join(tmpdir(), "miyutu-details-"));
+    const channelDir = join(libraryRoot, "Channel", "Season 2026");
+    mkdirSync(channelDir, { recursive: true });
+    const filePath = join(channelDir, "video.mp4");
+    writeFileSync(filePath, "video");
+    const t = new Date("2026-11-23T00:00:00Z");
+
+    try {
+      const { job } = enqueue(
+        db,
+        { videoId: "unchanged", url: "https://youtu.be/unchanged", source: "panel" },
+        t,
+      );
+      markDone(db, job.id, filePath, t);
+      setVideoDetails(db, job.videoId, { description: "text", chapters: [] }, t);
+
+      const body = (await harness.app.inject({ method: "GET", url: `/api/jobs/${job.id}` })).json().job;
+      const { details, ...rest } = body;
+
+      assert.deepStrictEqual(details, { description: "text", chapters: [] });
+      assert.deepStrictEqual(rest, {
+        id: job.id,
+        videoId: "unchanged",
+        url: "https://youtu.be/unchanged",
+        title: null,
+        channelTitle: null,
+        source: "panel",
+        status: "done",
+        progress: 100,
+        error: null,
+        filePath,
+        publishedAt: null,
+        createdAt: t.toISOString(),
+        updatedAt: t.toISOString(),
+        playback: null,
+        resumeAt: 0,
+        saved: null,
+        fileExists: true,
+      });
+      assert.deepStrictEqual(
+        Object.keys(body).sort(),
+        [
+          "channelTitle",
+          "createdAt",
+          "details",
+          "error",
+          "fileExists",
+          "filePath",
+          "id",
+          "playback",
+          "progress",
+          "publishedAt",
+          "resumeAt",
+          "saved",
+          "source",
+          "status",
+          "title",
+          "updatedAt",
+          "url",
+          "videoId",
+        ],
+      );
+    } finally {
+      rmSync(libraryRoot, { recursive: true, force: true });
+    }
   });
 
   test("GET /api/jobs includes playback for each job", async () => {
