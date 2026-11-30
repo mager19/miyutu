@@ -6,6 +6,7 @@ import {
   buildYtDlpArgs,
   createYtDlpRunner,
   OUTPUT_TEMPLATE,
+  parseDetailsLine,
   parseFinalPath,
   parseProgressLine,
   parseTagsLine,
@@ -74,6 +75,91 @@ test("parseTagsLine returns null when the line has no MIYUTU_TAGS prefix", () =>
   assert.equal(parseTagsLine("MIYUTU_FILE /Lib/x.mp4"), null);
 });
 
+test("parseDetailsLine returns null only when the prefix is absent", () => {
+  assert.equal(parseDetailsLine("other"), null);
+  assert.equal(parseDetailsLine("MIYUTU_FILE /Lib/x.mp4"), null);
+  // Cross-check: the tags parser must not consume a details line.
+  assert.equal(parseTagsLine("MIYUTU_DETAILS {}"), null);
+  assert.notEqual(parseDetailsLine("MIYUTU_DETAILS {}"), null);
+});
+
+test("parseDetailsLine turns NA, null and non-object payloads into an empty answer", () => {
+  assert.deepEqual(parseDetailsLine("MIYUTU_DETAILS NA"), { description: null, chapters: [] });
+  assert.deepEqual(parseDetailsLine("MIYUTU_DETAILS null"), { description: null, chapters: [] });
+  assert.deepEqual(parseDetailsLine('MIYUTU_DETAILS {"description":null,"chapters":null}'), {
+    description: null,
+    chapters: [],
+  });
+  assert.deepEqual(parseDetailsLine("MIYUTU_DETAILS {}"), { description: null, chapters: [] });
+  assert.deepEqual(parseDetailsLine("MIYUTU_DETAILS [1,2,3]"), { description: null, chapters: [] });
+  assert.deepEqual(parseDetailsLine("MIYUTU_DETAILS garbage"), { description: null, chapters: [] });
+});
+
+test("parseDetailsLine keeps the description with newlines, quotes and emoji", () => {
+  const payload = 'MIYUTU_DETAILS {"description":"Línea 1\\n\\"quote\\" 🎬\\nfin","chapters":null}';
+  assert.deepEqual(parseDetailsLine(payload), { description: 'Línea 1\n"quote" 🎬\nfin', chapters: [] });
+});
+
+test("parseDetailsLine turns an empty or whitespace-only description into null", () => {
+  assert.equal(parseDetailsLine('MIYUTU_DETAILS {"description":"","chapters":[]}')?.description, null);
+  assert.equal(parseDetailsLine('MIYUTU_DETAILS {"description":"  \\n ", "chapters":[]}')?.description, null);
+});
+
+test("parseDetailsLine normalizes chapters: drop invalid, sort by start, end from the next start", () => {
+  const payload =
+    'MIYUTU_DETAILS {"description":"d","chapters":[' +
+    '{"start_time":95,"title":"Parte 2"},' +
+    '{"start_time":0,"title":" Intro "},' +
+    '{"start_time":5,"title":""},' + // blank title after trimming
+    '{"start_time":10,"title":"   "},' + // whitespace-only title
+    '{"title":"no start"},' +
+    '{"start_time":null,"title":"null start"},' +
+    '{"start_time":NaN,"title":"NaN start"},' +
+    '{"start_time":-3,"title":"negative"},' +
+    'null,' +
+    '"text"' +
+    "]}";
+  assert.deepEqual(parseDetailsLine(payload), {
+    description: "d",
+    chapters: [
+      { start: 0, end: 95, title: "Intro" },
+      { start: 95, end: null, title: "Parte 2" },
+    ],
+  });
+});
+
+test("parseDetailsLine keeps the payload when a bare NaN appears inside a chapter", () => {
+  // Python's json.dumps prints non-finite floats as bare NaN, which JSON.parse rejects.
+  const payload =
+    'MIYUTU_DETAILS {"description": "Keep me", "chapters": [{"start_time": NaN, "title": "bad"}, {"start_time": 5, "title": "ok"}]}';
+  assert.deepEqual(parseDetailsLine(payload), {
+    description: "Keep me",
+    chapters: [{ start: 5, end: null, title: "ok" }],
+  });
+});
+
+test("parseDetailsLine does not replace NaN-like text inside string literals", () => {
+  const payload = 'MIYUTU_DETAILS {"description":"NaN Infinity -Infinity stay","chapters":[]}';
+  assert.deepEqual(parseDetailsLine(payload), { description: "NaN Infinity -Infinity stay", chapters: [] });
+});
+
+test("parseDetailsLine uses the last chapter's finite end_time", () => {
+  const payload = 'MIYUTU_DETAILS {"description":"d","chapters":[{"start_time":0,"end_time":30,"title":"a"},{"start_time":30,"end_time":null,"title":"b"}]}';
+  assert.deepEqual(parseDetailsLine(payload), {
+    description: "d",
+    chapters: [
+      { start: 0, end: 30, title: "a" },
+      { start: 30, end: null, title: "b" },
+    ],
+  });
+  // An Infinity end_time on the last chapter still ends up null.
+  const infinite = 'MIYUTU_DETAILS {"description":"d","chapters":[{"start_time":0,"end_time":Infinity,"title":"a"}]}';
+  assert.deepEqual(parseDetailsLine(infinite), {
+    description: "d",
+    chapters: [{ start: 0, end: null, title: "a" }],
+  });
+});
+
 test("buildYtDlpArgs prints tags before the file path", () => {
   const a = buildYtDlpArgs(
     { url: "https://youtu.be/x" },
@@ -84,6 +170,37 @@ test("buildYtDlpArgs prints tags before the file path", () => {
   const fileIdx = a.indexOf("after_move:MIYUTU_FILE %(filepath)s");
   assert.ok(tagsIdx >= 0, "missing tags print");
   assert.ok(fileIdx > tagsIdx, "tags print must come before the file print");
+});
+
+test("buildYtDlpArgs prints details before the tags and file prints, and keeps every existing arg", () => {
+  const a = buildYtDlpArgs({ url: "https://youtu.be/x" }, { libraryRoot: "/Lib", maxHeight: 1080, cookiesBrowser: "none" });
+  assert.deepEqual(a, [
+    "--newline",
+    "--progress",
+    "--no-playlist",
+    "--remote-components",
+    "ejs:github",
+    "--progress-template",
+    "download:MIYUTU_PROGRESS %(progress._percent_str)s",
+    "-f",
+    "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]",
+    "--merge-output-format",
+    "mp4",
+    "--write-thumbnail",
+    "--convert-thumbnails",
+    "jpg",
+    "-P",
+    "/Lib",
+    "-o",
+    OUTPUT_TEMPLATE,
+    "--print",
+    "after_move:MIYUTU_DETAILS %(.{description,chapters})j",
+    "--print",
+    "after_move:MIYUTU_TAGS %(tags)j",
+    "--print",
+    "after_move:MIYUTU_FILE %(filepath)s",
+    "https://youtu.be/x",
+  ]);
 });
 
 function fakeChild() {

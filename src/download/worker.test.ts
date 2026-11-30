@@ -10,6 +10,7 @@ import type { FeedEntry } from "../youtube/feed.ts";
 import { startWorker } from "./worker.ts";
 import type { RunYtDlp } from "./ytdlp.ts";
 import { getVideoTags } from "../store/video-tags.ts";
+import { getVideoDetails } from "../store/video-details.ts";
 
 const NOW = new Date("2026-11-23T00:00:00Z");
 
@@ -198,6 +199,124 @@ test("success marks done with file path and stores the tags printed by the run",
   await waitFor(db, () => getJob(db, job.id)?.status === "done" && getVideoTags(db, "v1").length > 0);
   assert.equal(getJob(db, job.id)?.filePath, "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4");
   assert.deepEqual(getVideoTags(db, "v1"), ["brasil", "viajes"]);
+  worker.stop();
+});
+
+test("success marks done with file path and stores the details printed by the run", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  const detailsPayload =
+    'MIYUTU_DETAILS {"description":"Línea 1\\n🎬","chapters":[{"start_time":0,"title":"Intro"},{"start_time":95,"title":"Parte 2"}]}';
+  const { run } = makeRun([
+    {
+      code: 0,
+      lines: [
+        "MIYUTU_PROGRESS  12.3%",
+        'MIYUTU_TAGS ["Viajes"]',
+        detailsPayload,
+        "MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4",
+      ],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  await waitFor(db, () => getVideoDetails(db, "v1") !== null);
+  assert.equal(getJob(db, job.id)?.filePath, "/Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4");
+  assert.deepEqual(getVideoDetails(db, "v1"), {
+    description: "Línea 1\n🎬",
+    chapters: [
+      { start: 0, end: 95, title: "Intro" },
+      { start: 95, end: null, title: "Parte 2" },
+    ],
+  });
+  worker.stop();
+});
+
+test("a failing details store keeps the job done and logs, without touching tags", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+  // Drop the table so every details write throws; tags keep working.
+  db.exec("DROP TABLE video_details");
+
+  const logs: string[] = [];
+  const { run } = makeRun([
+    {
+      code: 0,
+      lines: [
+        'MIYUTU_TAGS ["Viajes"]',
+        'MIYUTU_DETAILS {"description":"d","chapters":[{"start_time":0,"title":"Intro"}]}',
+        "MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4",
+      ],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async () => {},
+    log: (msg) => logs.push(msg),
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  await waitFor(db, () => logs.some((l) => l.includes(`details failed for job ${job.id}`)));
+  assert.equal(getJob(db, job.id)?.status, "done");
+  assert.deepEqual(getVideoTags(db, "v1"), ["viajes"]);
+  worker.stop();
+});
+
+test("details printed only on the cookie retry attempt are stored", async () => {
+  const db = freshDb();
+  updateSettings(db, { libraryRoot: "/Lib" });
+  const { job } = enqueue(db, { videoId: "v1", url: "https://youtu.be/v1", source: "panel" }, NOW);
+
+  const { run, callsMade } = makeRun([
+    {
+      code: 1,
+      lines: [],
+      stderrTail: ["ERROR: could not find chrome cookies database"],
+    },
+    {
+      code: 0,
+      lines: [
+        'MIYUTU_DETAILS {"description":"retry","chapters":[{"start_time":0,"title":"Intro"}]}',
+        "MIYUTU_FILE /Lib/Ch/Season 2026/Ch - 2026-11-20 - T [v1].mp4",
+      ],
+      stderrTail: [],
+    },
+  ]);
+
+  const worker = startWorker({
+    db,
+    run,
+    now: () => NOW,
+    isWritableDir: async () => true,
+    writePoster: async () => {},
+    log: () => {},
+  });
+
+  await waitFor(db, () => getJob(db, job.id)?.status === "done");
+  await waitFor(db, () => getVideoDetails(db, "v1") !== null);
+  assert.equal(callsMade(), 2);
+  assert.deepEqual(getVideoDetails(db, "v1"), {
+    description: "retry",
+    chapters: [{ start: 0, end: null, title: "Intro" }],
+  });
   worker.stop();
 });
 

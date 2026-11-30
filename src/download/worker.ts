@@ -13,12 +13,15 @@ import {
 import {
   buildYtDlpArgs,
   isCookieError,
+  parseDetailsLine,
   parseFinalPath,
   parseProgressLine,
   parseTagsLine,
   type RunYtDlp,
+  type VideoDetails,
 } from "./ytdlp.ts";
 import { setVideoTags } from "../store/video-tags.ts";
+import { setVideoDetails } from "../store/video-details.ts";
 
 export type WorkerDeps = {
   db: DatabaseSync;
@@ -146,6 +149,7 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
       const attempt = async (cookiesBrowser: string) => {
         let finalPath: string | null = null;
         let tags: string[] | null = null;
+        let details: VideoDetails | null = null;
         let lastProgressAt = 0;
         const result = await run(buildYtDlpArgs(job, { ...baseArgs, cookiesBrowser }), (line) => {
           const progress = parseProgressLine(line);
@@ -160,16 +164,25 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
           if (tagsLine !== null) {
             tags = tagsLine;
           }
+          const detailsLine = parseDetailsLine(line);
+          if (detailsLine !== null) {
+            details = detailsLine;
+          }
           const fp = parseFinalPath(line);
           if (fp !== null) {
             finalPath = fp;
           }
         });
-        return { result, finalPath: finalPath as string | null, tags: tags as string[] | null };
+        return {
+          result,
+          finalPath: finalPath as string | null,
+          tags: tags as string[] | null,
+          details: details as VideoDetails | null,
+        };
       };
 
       try {
-        let { result, finalPath, tags } = await attempt(baseArgs.cookiesBrowser);
+        let { result, finalPath, tags, details } = await attempt(baseArgs.cookiesBrowser);
         let cookieNote = "";
 
         // Browser cookies unreadable (browser missing, privacy denial, keychain):
@@ -179,7 +192,7 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
           const reason = result.stderrTail.find((l) => /^ERROR:/.test(l)) ?? "cookies unavailable";
           log(`job ${job.id}: ${baseArgs.cookiesBrowser} cookies unavailable, retrying without cookies (${reason})`);
           cookieNote = `${reason}\nretried without cookies:\n`;
-          ({ result, finalPath, tags } = await attempt("none"));
+          ({ result, finalPath, tags, details } = await attempt("none"));
         }
 
         if (result.code === 0 && finalPath !== null) {
@@ -189,6 +202,12 @@ export function startWorker(deps: WorkerDeps): { status(): WorkerStatus; kick():
             setVideoTags(db, job.videoId, tags ?? [], now());
           } catch (err) {
             log(`tags failed for job ${job.id}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          // Details storage must never fail the job either.
+          try {
+            setVideoDetails(db, job.videoId, details ?? { description: null, chapters: [] }, now());
+          } catch (err) {
+            log(`details failed for job ${job.id}: ${err instanceof Error ? err.message : String(err)}`);
           }
           // Poster work runs in the background and never affects the job.
           const channelDir = dirname(dirname(finalPath));

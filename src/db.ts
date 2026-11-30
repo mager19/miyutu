@@ -88,6 +88,13 @@ export function openDbSchema(db: DatabaseSync): void {
       checked_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS video_details (
+      video_id TEXT PRIMARY KEY,
+      description TEXT,
+      chapters_json TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS topics (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       query TEXT NOT NULL UNIQUE,

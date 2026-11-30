@@ -9,6 +9,13 @@ interface SpawnLike {
   on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
 
+export const DETAILS_PREFIX = "MIYUTU_DETAILS ";
+
+/** A normalized chapter, as stored in the database and used by the UI. */
+export type Chapter = { start: number; end: number | null; title: string };
+
+export type VideoDetails = { description: string | null; chapters: Chapter[] };
+
 export const OUTPUT_TEMPLATE =
   "%(channel)s/Season %(upload_date>%Y)s/%(channel)s - %(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s";
 
@@ -43,6 +50,8 @@ export function buildYtDlpArgs(
     s.libraryRoot,
     "-o",
     OUTPUT_TEMPLATE,
+    "--print",
+    "after_move:MIYUTU_DETAILS %(.{description,chapters})j",
     "--print",
     "after_move:MIYUTU_TAGS %(tags)j",
     "--print",
@@ -95,6 +104,94 @@ export function parseTagsLine(line: string): string[] | null {
     // Not JSON (NA, garbage): treated as "no tags" below.
   }
   return [];
+}
+
+/**
+ * Replace bare `NaN`, `Infinity` and `-Infinity` tokens with `null`, outside
+ * string literals. Python's `json.dumps` (used by yt-dlp's `%(...)j`) prints
+ * non-finite numbers that way, and `JSON.parse` rejects them.
+ */
+function replaceNonFiniteTokens(payload: string): string {
+  const isWordChar = (c: string) => /[A-Za-z0-9_]/.test(c);
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < payload.length; i++) {
+    const c = payload[i];
+    if (inString) {
+      out += c;
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      continue;
+    }
+    const match = /^(NaN|-?Infinity)(?![A-Za-z0-9_])/.exec(payload.slice(i));
+    if (match && (i === 0 || !isWordChar(payload[i - 1]))) {
+      out += "null";
+      i += match[0].length - 1;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+/** Keep only valid chapter entries, sorted by start, with `end` from the next chapter's start. */
+function normalizeChapters(value: unknown): Chapter[] {
+  if (!Array.isArray(value)) return [];
+  const entries: Chapter[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const r = raw as { start_time?: unknown; end_time?: unknown; title?: unknown };
+    if (typeof r.start_time !== "number" || !Number.isFinite(r.start_time) || r.start_time < 0) continue;
+    if (typeof r.title !== "string") continue;
+    const title = r.title.trim();
+    if (title.length === 0) continue;
+    const end = typeof r.end_time === "number" && Number.isFinite(r.end_time) ? r.end_time : null;
+    entries.push({ start: r.start_time, end, title });
+  }
+  entries.sort((a, b) => a.start - b.start);
+  for (let i = 0; i < entries.length - 1; i++) {
+    entries[i].end = entries[i + 1].start;
+  }
+  return entries;
+}
+
+/** An empty or whitespace-only description means "no description". */
+function normalizeDescription(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return value.trim().length === 0 ? null : value;
+}
+
+/**
+ * Parse a MIYUTU_DETAILS line. yt-dlp prints `NA` or `null` instead of JSON when
+ * the fields are missing, and bare `NaN` tokens when a number is not finite.
+ * Invalid chapter entries are dropped, not the whole payload. Returns null only
+ * when the line has no prefix.
+ */
+export function parseDetailsLine(line: string): VideoDetails | null {
+  if (!line.startsWith(DETAILS_PREFIX)) return null;
+  const payload = line.slice(DETAILS_PREFIX.length).trim();
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    try {
+      parsed = JSON.parse(replaceNonFiniteTokens(payload));
+    } catch {
+      // Not JSON (NA, garbage): treated as "no details" below.
+    }
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    return { description: null, chapters: [] };
+  }
+  const r = parsed as { description?: unknown; chapters?: unknown };
+  return { description: normalizeDescription(r.description), chapters: normalizeChapters(r.chapters) };
 }
 
 export type RunYtDlp = (
