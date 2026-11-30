@@ -3,24 +3,33 @@ import test from "node:test";
 import type { RunYtDlp } from "../download/ytdlp.ts";
 import { buildFeedArgs, buildSearchArgs, fetchFeed, FEED_MAX_ITEMS, parseResultLine, searchTopic } from "./search.ts";
 
-test("buildSearchArgs builds a flat search with the Spanish extractor arg", () => {
+const PRINT = "MIYUTU_RESULT %(.{id,title,channel,channel_id,duration,view_count,url,upload_date,timestamp})j";
+
+test("buildSearchArgs reads the results page with approximate dates and no Spanish extractor arg", () => {
   const relevance = buildSearchArgs("viajes brasil", "relevance");
   assert.deepEqual(relevance, [
     "--flat-playlist",
     "--extractor-args",
-    "youtube:lang=es",
+    "youtubetab:approximate_date",
     "--print",
-    "MIYUTU_RESULT %(.{id,title,channel,channel_id,duration,view_count,url})j",
-    "ytsearch10:viajes brasil",
+    PRINT,
+    "--playlist-end",
+    "10",
+    "https://www.youtube.com/results?search_query=viajes%20brasil",
   ]);
 
   // yt-dlp dropped the ytsearchdate extractor, so date mode uses YouTube's
   // own results page sorted by upload date (sp=CAI%3D), capped at 10.
   const date = buildSearchArgs("viajes por brasil", "date");
   assert.equal(date.at(-1), "https://www.youtube.com/results?search_query=viajes%20por%20brasil&sp=CAI%3D");
-  assert.ok(date.includes("youtube:lang=es"));
   assert.deepEqual(date.slice(date.indexOf("--playlist-end"), date.indexOf("--playlist-end") + 2), ["--playlist-end", "10"]);
-  assert.ok(!date.some((a) => a.startsWith("ytsearchdate")));
+  assert.ok(!date.some((a) => a.startsWith("ytsearch")));
+
+  for (const args of [relevance, date, buildFeedArgs("brave")]) {
+    assert.ok(args.includes("youtubetab:approximate_date"));
+    assert.ok(!args.includes("youtube:lang=es"));
+    assert.ok(args.includes(PRINT));
+  }
 });
 
 test("buildFeedArgs reads the signed-in home feed with browser cookies", () => {
@@ -31,7 +40,7 @@ test("buildFeedArgs reads the signed-in home feed with browser cookies", () => {
     "brave",
   ]);
   assert.ok(args.includes("--flat-playlist"));
-  assert.ok(args.includes("MIYUTU_RESULT %(.{id,title,channel,channel_id,duration,view_count,url})j"));
+  assert.ok(args.includes(PRINT));
   assert.deepEqual(args.slice(args.indexOf("--playlist-end"), args.indexOf("--playlist-end") + 2), [
     "--playlist-end",
     String(FEED_MAX_ITEMS),
@@ -65,6 +74,7 @@ test("parseResultLine maps a valid line to a SearchResult", () => {
     duration: 150,
     viewCount: 4200,
     url: "https://www.youtube.com/watch?v=abc",
+    publishedAt: null,
   });
 });
 
@@ -77,10 +87,32 @@ test("parseResultLine turns non-numeric numbers and empty channel ids into null"
     duration: null,
     viewCount: null,
     url: "",
+    publishedAt: null,
   });
 
   assert.equal(parseResultLine('MIYUTU_RESULT {"id":"a","title":"t","channel_id":"","view_count":"NA"}')?.channelId, null);
   assert.equal(parseResultLine('MIYUTU_RESULT {"id":"a","title":"t","view_count":"NA"}')?.viewCount, null);
+});
+
+test("parseResultLine derives publishedAt from upload_date, then timestamp, else null", () => {
+  const parse = (extra: string) => parseResultLine(`MIYUTU_RESULT {"id":"a","title":"t"${extra}}`)?.publishedAt;
+  assert.equal(parse(',"upload_date":"20261103"'), "2026-11-03");
+  assert.equal(parse(',"upload_date":"NA"'), null);
+  assert.equal(parse(',"upload_date":null'), null);
+  assert.equal(parse(""), null);
+  assert.equal(parse(',"upload_date":"2026113"'), null);
+  assert.equal(parse(',"upload_date":"2026-11-03"'), null);
+  assert.equal(parse(',"upload_date":20261103'), null);
+  // 1793664000 = 2026-11-03T00:00:00Z
+  assert.equal(parse(',"timestamp":1793664000'), "2026-11-03");
+  assert.equal(parse(',"upload_date":"NA","timestamp":1793664000'), "2026-11-03");
+  assert.equal(parse(',"timestamp":"NA"'), null);
+  assert.equal(parse(',"timestamp":null'), null);
+  assert.equal(parse(',"timestamp":1e300'), null);
+  assert.equal(parse(',"upload_date":"20261103","timestamp":1700000000'), "2026-11-03");
+  assert.equal(parse(',"upload_date":"2026113","timestamp":1793664000'), "2026-11-03");
+  // an impossible calendar date is not stored
+  assert.equal(parse(',"upload_date":"20261399"'), null);
 });
 
 test("parseResultLine returns null for garbage, missing prefix or missing fields", () => {
@@ -101,7 +133,7 @@ test("searchTopic collects parsed results on success", async () => {
   const { results, error } = await searchTopic(run, "viajes brasil", "relevance");
   assert.equal(error, null);
   assert.deepEqual(results, [
-    { videoId: "a", title: "t", channelId: null, channelTitle: null, duration: 100, viewCount: null, url: "" },
+    { videoId: "a", title: "t", channelId: null, channelTitle: null, duration: 100, viewCount: null, url: "", publishedAt: null },
   ]);
 });
 

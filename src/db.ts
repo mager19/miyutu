@@ -118,7 +118,8 @@ export function openDbSchema(db: DatabaseSync): void {
       view_count INTEGER,
       rank INTEGER NOT NULL,
       found_at TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'new'
+      status TEXT NOT NULL DEFAULT 'new',
+      published_at TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_suggestions_topic ON suggestions(topic_id, found_at DESC, rank ASC);
@@ -131,4 +132,10 @@ export function openDbSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
   `);
+
+  // Databases created before suggestion dates have no published_at column.
+  const suggestionColumns = db.prepare("PRAGMA table_info(suggestions)").all() as { name: string }[];
+  if (!suggestionColumns.some((c) => c.name === "published_at")) {
+    db.exec("ALTER TABLE suggestions ADD COLUMN published_at TEXT");
+  }
 }

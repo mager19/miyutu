@@ -13,6 +13,8 @@ export type SearchResult = {
   duration: number | null;
   viewCount: number | null;
   url: string;
+  /** Approximate publish date as `YYYY-MM-DD`, or null when unknown. */
+  publishedAt: string | null;
 };
 
 export type Suggestion = SearchResult & {
@@ -31,6 +33,7 @@ type SuggestionRow = {
   view_count: number | null;
   rank: number;
   found_at: string;
+  published_at: string | null;
 };
 
 function toSuggestion(row: SuggestionRow): Suggestion {
@@ -45,6 +48,7 @@ function toSuggestion(row: SuggestionRow): Suggestion {
     topicId: Number(row.topic_id),
     rank: Number(row.rank),
     foundAt: row.found_at,
+    publishedAt: row.published_at,
   };
 }
 
@@ -58,9 +62,10 @@ export function insertSuggestions(db: DatabaseSync, topicId: number, results: Se
   const followedStmt = db.prepare("SELECT 1 FROM channels WHERE id = ?");
   const jobStmt = db.prepare("SELECT 1 FROM jobs WHERE video_id = ?");
   const existingStmt = db.prepare("SELECT 1 FROM suggestions WHERE video_id = ?");
+  const backfillDate = db.prepare("UPDATE suggestions SET published_at = ? WHERE video_id = ? AND published_at IS NULL");
   const insert = db.prepare(
-    `INSERT INTO suggestions(video_id, topic_id, title, channel_id, channel_title, duration, view_count, rank, found_at, status)
-     VALUES (?,?,?,?,?,?,?,?,?,'new')`,
+    `INSERT INTO suggestions(video_id, topic_id, title, channel_id, channel_title, duration, view_count, rank, found_at, status, published_at)
+     VALUES (?,?,?,?,?,?,?,?,?,'new',?)`,
   );
 
   const ts = now.toISOString();
@@ -78,6 +83,10 @@ export function insertSuggestions(db: DatabaseSync, topicId: number, results: Se
       continue;
     }
     if (existingStmt.get(r.videoId) !== undefined) {
+      // Rows stored before dates existed get one on the next sighting; nothing else changes.
+      if (r.publishedAt != null) {
+        backfillDate.run(r.publishedAt, r.videoId);
+      }
       continue;
     }
 
@@ -91,6 +100,7 @@ export function insertSuggestions(db: DatabaseSync, topicId: number, results: Se
       r.viewCount,
       i,
       ts,
+      r.publishedAt ?? null,
     );
     inserted++;
   }
@@ -113,7 +123,7 @@ export function listSuggestions(db: DatabaseSync): { topic: Topic; items: Sugges
          AND NOT (s.duration IS NOT NULL AND s.duration < ?)
          AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.video_id = s.video_id)
          AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = s.channel_id)
-       ORDER BY t.id, s.found_at DESC, s.rank ASC`,
+       ORDER BY t.id, s.published_at IS NULL, s.published_at DESC, s.found_at DESC, s.rank ASC`,
     )
     .all(SHORT_MAX_SECONDS) as SuggestionRow[];
 
