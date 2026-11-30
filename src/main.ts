@@ -13,6 +13,7 @@ import { spawnYtDlp } from "./download/ytdlp.ts";
 import { startWorker } from "./download/worker.ts";
 import { backfillCovers, resolveChannelImage, writeCoversIfMissing } from "./download/cover.ts";
 import { backfillTags } from "./download/tag-backfill.ts";
+import { backfillDetails } from "./download/details-backfill.ts";
 import { startSuggestionScheduler } from "./suggestions/scheduler.ts";
 import { buildServer } from "./server.ts";
 
@@ -218,7 +219,25 @@ async function main(): Promise<void> {
     .then((n) => {
       if (n > 0) log(`stored tags for ${n} video(s)`);
     })
-    .catch((err: unknown) => log(`tag backfill failed: ${err instanceof Error ? err.message : String(err)}`));
+    .catch((err: unknown) => log(`tag backfill failed: ${err instanceof Error ? err.message : String(err)}`))
+    // Details for videos downloaded before details existed. It starts after the
+    // tag backfill so both do not hammer YouTube at once, pauses between videos,
+    // and stops on shutdown.
+    .then(() =>
+      backfillDetails({
+        db,
+        run: spawnYtDlp,
+        now,
+        sleep,
+        log,
+        cookiesBrowser: settings.cookiesBrowser,
+        isStopped: () => shuttingDown,
+      }),
+    )
+    .then((n) => {
+      if (n > 0) log(`stored details for ${n} video(s)`);
+    })
+    .catch((err: unknown) => log(`details backfill failed: ${err instanceof Error ? err.message : String(err)}`));
 
   log(`miYutu listening on port ${port}`);
   log(`Panel: http://localhost:${port}`);
