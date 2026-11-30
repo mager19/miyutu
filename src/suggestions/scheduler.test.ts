@@ -3,7 +3,7 @@ import test from "node:test";
 import { openDb } from "../db.ts";
 import type { RunYtDlp } from "../download/ytdlp.ts";
 import { listSuggestions } from "../store/suggestions.ts";
-import { activateQuery, getTopic, updateTopic } from "../store/topics.ts";
+import { activateQuery, FEED_QUERY, FEED_REFRESH_MS, getTopic, listTopics, updateTopic } from "../store/topics.ts";
 import { startSuggestionScheduler } from "./scheduler.ts";
 
 const NOW = new Date("2026-11-23T00:00:00Z");
@@ -166,4 +166,82 @@ test("the scheduler runs periodically and stop() clears the timer", async () => 
   const atStop = runs;
   await delay(50);
   assert.equal(runs, atStop, "no more runs after stop()");
+});
+
+test("with cookies, the scheduler fills the Para ti feed group first and refreshes it every 6 hours", async () => {
+  const db = openDb(":memory:");
+  activateQuery(db, "tema uno", NOW);
+  let clock = NOW;
+  const calls: string[][] = [];
+  const run: RunYtDlp = async (args, onLine) => {
+    calls.push(args);
+    if (args.at(-1) === ":ytrec") onLine('MIYUTU_RESULT {"id":"feed1","title":"Del feed","duration":900}');
+    return { code: 0, stderrTail: [] };
+  };
+  const scheduler = startSuggestionScheduler({
+    db,
+    run,
+    now: () => clock,
+    log: () => {},
+    checkEveryMs: 3_600_000,
+    cookiesBrowser: () => "brave",
+  });
+  await scheduler.runDue();
+
+  const feedCalls = () => calls.filter((a) => a.at(-1) === ":ytrec").length;
+  assert.equal(feedCalls(), 1);
+  const groups = listSuggestions(db);
+  assert.equal(groups[0].topic.origin, "feed");
+  assert.equal(groups[0].topic.query, FEED_QUERY);
+  assert.deepEqual(groups[0].items.map((i) => i.videoId), ["feed1"]);
+
+  clock = new Date(NOW.getTime() + FEED_REFRESH_MS - 1000);
+  await scheduler.runDue();
+  assert.equal(feedCalls(), 1, "not due before 6 hours");
+
+  clock = new Date(NOW.getTime() + FEED_REFRESH_MS + 1000);
+  await scheduler.runDue();
+  assert.equal(feedCalls(), 2, "due again after 6 hours");
+  scheduler.stop();
+});
+
+test("with cookies set to none, the feed is not fetched and its topic records why", async () => {
+  const db = openDb(":memory:");
+  const calls: string[][] = [];
+  const run: RunYtDlp = async (args) => {
+    calls.push(args);
+    return { code: 0, stderrTail: [] };
+  };
+  const scheduler = startSuggestionScheduler({
+    db,
+    run,
+    now: () => NOW,
+    log: () => {},
+    checkEveryMs: 3_600_000,
+    cookiesBrowser: () => "none",
+  });
+  await scheduler.runDue();
+  assert.equal(calls.filter((a) => a.at(-1) === ":ytrec").length, 0);
+  const feed = listTopics(db).find((t) => t.origin === "feed");
+  assert.match(feed?.lastError ?? "", /cookies/);
+  scheduler.stop();
+});
+
+test("a failing feed fetch is logged and stored on the feed topic", async () => {
+  const db = openDb(":memory:");
+  const logs: string[] = [];
+  const run: RunYtDlp = async () => ({ code: 1, stderrTail: ["ERROR: Sign in to confirm"] });
+  const scheduler = startSuggestionScheduler({
+    db,
+    run,
+    now: () => NOW,
+    log: (m) => logs.push(m),
+    checkEveryMs: 3_600_000,
+    cookiesBrowser: () => "brave",
+  });
+  await scheduler.runDue();
+  const feed = listTopics(db).find((t) => t.origin === "feed");
+  assert.equal(feed?.lastError, "ERROR: Sign in to confirm");
+  assert.ok(logs.some((m) => m.includes("feed") && m.includes("Sign in to confirm")));
+  scheduler.stop();
 });

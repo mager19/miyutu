@@ -179,7 +179,13 @@ async function main(): Promise<void> {
 
   // Searches due topics now and then checks every hour (the scheduler default).
   // Its per-topic errors are logged and recorded, never thrown.
-  scheduler = startSuggestionScheduler({ db, run: spawnYtDlp, now, log });
+  scheduler = startSuggestionScheduler({
+    db,
+    run: spawnYtDlp,
+    now,
+    log,
+    cookiesBrowser: () => getSettings(db).cookiesBrowser,
+  });
 
   const settings = getSettings(db);
 

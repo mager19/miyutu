@@ -7,9 +7,13 @@ export const MIN_TAG_LENGTH = 3;
 export const SAVED_TAG_BONUS = 2;
 export const DAILY_MS = 24 * 60 * 60 * 1000;
 export const MAX_QUERY_LENGTH = 100;
+/** Query of the internal topic that holds the owner's YouTube home feed ("Para ti"). */
+export const FEED_QUERY = ":ytrec";
+/** How often the home feed is fetched again. */
+export const FEED_REFRESH_MS = 6 * 60 * 60 * 1000;
 
 export type TopicStatus = "proposed" | "active" | "dismissed";
-export type TopicOrigin = "auto" | "manual";
+export type TopicOrigin = "auto" | "manual" | "feed";
 
 export type Topic = {
   id: number;
@@ -62,6 +66,9 @@ function getTopicRow(db: DatabaseSync, id: number): TopicRow | undefined {
 function validateQuery(query: string): void {
   if (query.length === 0 || query.length > MAX_QUERY_LENGTH) {
     throw new RangeError(`query must be between 1 and ${MAX_QUERY_LENGTH} characters`);
+  }
+  if (query === FEED_QUERY) {
+    throw new RangeError("query is reserved");
   }
 }
 
@@ -119,7 +126,8 @@ export function updateTopic(
   now: Date,
 ): Topic | null {
   const existing = getTopicRow(db, id);
-  if (existing === undefined) {
+  // The feed topic is managed by the scheduler, never renamed or switched off.
+  if (existing === undefined || existing.origin === "feed") {
     return null;
   }
 
@@ -157,6 +165,23 @@ export function updateTopic(
   return toTopic(getTopicRow(db, id) as TopicRow);
 }
 
+/** The active feed topic, created on first use. */
+export function ensureFeedTopic(db: DatabaseSync, now: Date): Topic {
+  db.prepare(
+    `INSERT INTO topics(query, status, origin, seeded_at, last_searched_at, last_error, created_at)
+     VALUES (?, 'active', 'feed', NULL, NULL, NULL, ?)
+     ON CONFLICT(query) DO NOTHING`,
+  ).run(FEED_QUERY, now.toISOString());
+  const row = db.prepare("SELECT id FROM topics WHERE query = ?").get(FEED_QUERY) as { id: number };
+  return toTopic(getTopicRow(db, Number(row.id)) as TopicRow);
+}
+
+/** Whether the feed topic has never been fetched or its last fetch is older than FEED_REFRESH_MS. */
+export function isFeedDue(topic: Topic, now: Date): boolean {
+  if (topic.lastSearchedAt === null) return true;
+  return now.getTime() - new Date(topic.lastSearchedAt).getTime() >= FEED_REFRESH_MS;
+}
+
 /** Record that a topic was searched and whether the seed search succeeded. */
 export function markTopicSearched(
   db: DatabaseSync,
@@ -182,6 +207,7 @@ export function listDueTopics(db: DatabaseSync, now: Date): { topic: Topic; mode
       `SELECT id, query, status, origin, seeded_at, last_searched_at, last_error, created_at
        FROM topics
        WHERE status = 'active'
+         AND origin != 'feed'
          AND (seeded_at IS NULL OR last_searched_at IS NULL OR last_searched_at < ?)
        ORDER BY (seeded_at IS NULL) DESC, created_at ASC`,
     )

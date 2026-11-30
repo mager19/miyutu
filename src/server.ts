@@ -785,7 +785,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get("/api/topics", async (_request, reply) => {
     proposeTopics(db, now());
-    return reply.send({ topics: listTopics(db) });
+    // The internal feed topic is not a topic the owner manages.
+    return reply.send({ topics: listTopics(db).filter((t) => t.origin !== "feed") });
   });
 
   app.post("/api/topics", async (request, reply) => {

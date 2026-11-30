@@ -11,7 +11,10 @@ test("main starts the suggestion scheduler, the tag backfill and stops the sched
   const src = mainSource();
   assert.match(src, /import \{ startSuggestionScheduler \} from "\.\/suggestions\/scheduler\.ts"/);
   assert.match(src, /import \{ backfillTags \} from "\.\/download\/tag-backfill\.ts"/);
-  assert.match(src, /scheduler = startSuggestionScheduler\(\{ db, run: spawnYtDlp, now, log \}\)/);
+  assert.match(
+    src,
+    /scheduler = startSuggestionScheduler\(\{\s*db,\s*run: spawnYtDlp,\s*now,\s*log,\s*cookiesBrowser: \(\) => getSettings\(db\)\.cookiesBrowser,\s*\}\)/,
+  );
   assert.match(src, /suggestions: \{/);
   assert.match(src, /scheduler\?\.stop\(\)/);
 });

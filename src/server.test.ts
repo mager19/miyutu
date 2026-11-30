@@ -11,6 +11,7 @@ import { upsertFeedEntry } from "./store/videos.ts";
 import { enqueue, markDone, markFailed } from "./store/jobs.ts";
 import { setVideoTags } from "./store/video-tags.ts";
 import { insertSuggestions, type SearchResult } from "./store/suggestions.ts";
+import { activateQuery, ensureFeedTopic } from "./store/topics.ts";
 import type { FeedEntry } from "./youtube/feed.ts";
 
 function channelFeedXml(title: string, channelId: string, entries: FeedEntry[] = []): string {
@@ -1451,6 +1452,22 @@ describe("topics and suggestions routes", () => {
     const list = await harness.app.inject({ method: "GET", url: "/api/topics" });
     const found = list.json().topics.find((t: { id: number }) => t.id === id);
     assert.equal(found.status, "proposed");
+  });
+
+  test("GET /api/topics hides the internal Para ti feed topic, GET /api/suggestions lists it first", async () => {
+    const harness = makeApp(db);
+    activateQuery(db, "tema visible", new Date("2026-11-23T00:00:00Z"));
+    ensureFeedTopic(db, new Date("2026-11-23T00:00:01Z"));
+
+    const topics = (await harness.app.inject({ method: "GET", url: "/api/topics" })).json().topics as Array<{ origin: string }>;
+    assert.ok(topics.length > 0);
+    assert.ok(topics.every((t) => t.origin !== "feed"));
+
+    const groups = (await harness.app.inject({ method: "GET", url: "/api/suggestions" })).json().groups as Array<{
+      topic: { origin: string };
+    }>;
+    assert.equal(groups[0].topic.origin, "feed");
+    assert.equal(groups.length, 2);
   });
 
   test("GET /api/topics includes proposals computed from seeded video_tags", async () => {

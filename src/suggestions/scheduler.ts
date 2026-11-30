@@ -1,8 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { RunYtDlp } from "../download/ytdlp.ts";
 import { insertSuggestions } from "../store/suggestions.ts";
-import { getTopic, listDueTopics, markTopicSearched, type Topic } from "../store/topics.ts";
-import { searchTopic } from "./search.ts";
+import {
+  ensureFeedTopic,
+  getTopic,
+  isFeedDue,
+  listDueTopics,
+  markTopicSearched,
+  type Topic,
+} from "../store/topics.ts";
+import { fetchFeed, searchTopic } from "./search.ts";
+
+export const FEED_NEEDS_COOKIES = "the home feed needs browser cookies (set them in Ajustes)";
 
 /** How often the scheduler looks for due topics. */
 export const SCHEDULER_CHECK_MS = 60 * 60 * 1000;
@@ -13,6 +22,8 @@ export type SchedulerDeps = {
   now: () => Date;
   log: (m: string) => void;
   checkEveryMs?: number;
+  /** Browser to read YouTube cookies from. Without it the home feed ("Para ti") is off. */
+  cookiesBrowser?: () => string;
 };
 
 /**
@@ -55,8 +66,27 @@ export function startSuggestionScheduler(deps: SchedulerDeps): {
       await searchAndStore(topic, "relevance");
     });
 
+  const refreshFeedIfDue = async (): Promise<void> => {
+    if (deps.cookiesBrowser === undefined) return;
+    const feed = ensureFeedTopic(db, now());
+    if (!isFeedDue(feed, now())) return;
+    const browser = deps.cookiesBrowser();
+    if (browser === "none") {
+      markTopicSearched(db, feed.id, { seeded: false, error: FEED_NEEDS_COOKIES }, now());
+      return;
+    }
+    const { results, error } = await fetchFeed(run, browser);
+    if (error !== null) {
+      log(`home feed fetch failed: ${error}`);
+    } else {
+      insertSuggestions(db, feed.id, results, now());
+    }
+    markTopicSearched(db, feed.id, { seeded: true, error }, now());
+  };
+
   const runDue = (): Promise<void> =>
     enqueue(async () => {
+      await refreshFeedIfDue();
       for (const { topic, mode } of listDueTopics(db, now())) {
         await searchAndStore(topic, mode);
       }

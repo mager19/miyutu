@@ -126,6 +126,8 @@ export function listSuggestions(db: DatabaseSync): { topic: Topic; items: Sugges
     }
   }
 
+  // The home feed ("Para ti") is the default view, so it always comes first.
+  topics.sort((a, b) => Number(b.origin === "feed") - Number(a.origin === "feed"));
   for (const topic of topics) {
     groups.push({ topic, items: byTopic.get(topic.id) ?? [] });
   }

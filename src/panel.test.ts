@@ -559,3 +559,10 @@ test("settings form has the 'mark as watched on YouTube' switch wired to markWat
   assert.match(js, /getElementById\("set-mark-watched"\)\.checked = .*markWatched/);
   assert.match(js, /markWatched: document\.getElementById\("set-mark-watched"\)\.checked/);
 });
+test("Sugeridos titles the home feed group Para ti and explains feed errors", () => {
+  const js = appJs();
+  assert.match(js, /const isFeed = topic\.origin === "feed";/);
+  assert.match(js, /isFeed \? "Para ti" : topic\.query/);
+  assert.match(js, /No se pudo leer tu inicio de YouTube/);
+});
+

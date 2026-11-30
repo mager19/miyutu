@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunYtDlp } from "../download/ytdlp.ts";
-import { buildSearchArgs, parseResultLine, searchTopic } from "./search.ts";
+import { buildFeedArgs, buildSearchArgs, fetchFeed, FEED_MAX_ITEMS, parseResultLine, searchTopic } from "./search.ts";
 
 test("buildSearchArgs builds a flat search with the Spanish extractor arg", () => {
   const relevance = buildSearchArgs("viajes brasil", "relevance");
@@ -14,9 +14,44 @@ test("buildSearchArgs builds a flat search with the Spanish extractor arg", () =
     "ytsearch10:viajes brasil",
   ]);
 
-  const date = buildSearchArgs("viajes brasil", "date");
-  assert.equal(date.at(-1), "ytsearchdate10:viajes brasil");
+  // yt-dlp dropped the ytsearchdate extractor, so date mode uses YouTube's
+  // own results page sorted by upload date (sp=CAI%3D), capped at 10.
+  const date = buildSearchArgs("viajes por brasil", "date");
+  assert.equal(date.at(-1), "https://www.youtube.com/results?search_query=viajes%20por%20brasil&sp=CAI%3D");
   assert.ok(date.includes("youtube:lang=es"));
+  assert.deepEqual(date.slice(date.indexOf("--playlist-end"), date.indexOf("--playlist-end") + 2), ["--playlist-end", "10"]);
+  assert.ok(!date.some((a) => a.startsWith("ytsearchdate")));
+});
+
+test("buildFeedArgs reads the signed-in home feed with browser cookies", () => {
+  const args = buildFeedArgs("brave");
+  assert.equal(args.at(-1), ":ytrec");
+  assert.deepEqual(args.slice(args.indexOf("--cookies-from-browser"), args.indexOf("--cookies-from-browser") + 2), [
+    "--cookies-from-browser",
+    "brave",
+  ]);
+  assert.ok(args.includes("--flat-playlist"));
+  assert.ok(args.includes("MIYUTU_RESULT %(.{id,title,channel,channel_id,duration,view_count,url})j"));
+  assert.deepEqual(args.slice(args.indexOf("--playlist-end"), args.indexOf("--playlist-end") + 2), [
+    "--playlist-end",
+    String(FEED_MAX_ITEMS),
+  ]);
+});
+
+test("fetchFeed collects results and reports errors like searchTopic", async () => {
+  const seen: string[][] = [];
+  const ok: RunYtDlp = async (args, onLine) => {
+    seen.push(args);
+    onLine('MIYUTU_RESULT {"id":"f1","title":"Feed","duration":600}');
+    return { code: 0, stderrTail: [] };
+  };
+  const good = await fetchFeed(ok, "brave");
+  assert.equal(good.error, null);
+  assert.deepEqual(good.results.map((r) => r.videoId), ["f1"]);
+  assert.equal(seen[0].at(-1), ":ytrec");
+
+  const failing: RunYtDlp = async () => ({ code: 1, stderrTail: ["ERROR: login required"] });
+  assert.deepEqual(await fetchFeed(failing, "brave"), { results: [], error: "ERROR: login required" });
 });
 
 test("parseResultLine maps a valid line to a SearchResult", () => {

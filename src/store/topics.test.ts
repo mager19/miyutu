@@ -7,6 +7,8 @@ import { insertSaved } from "./saved.ts";
 import { setVideoTags } from "./video-tags.ts";
 import {
   activateQuery,
+  ensureFeedTopic,
+  FEED_QUERY,
   getTopic,
   listDueTopics,
   listTopics,
@@ -223,3 +225,23 @@ test("reactivating a turned-off topic brings its suggestions back", () => {
   updateTopic(db, topic.id, { status: "active" }, NOW);
   assert.equal(listSuggestions(db)[0].items.length, 1);
 });
+
+test("ensureFeedTopic creates one active feed topic and is idempotent", () => {
+  const db = openDb(":memory:");
+  const a = ensureFeedTopic(db, new Date("2026-11-26T00:00:00Z"));
+  const b = ensureFeedTopic(db, new Date("2026-11-27T00:00:00Z"));
+  assert.equal(a.id, b.id);
+  assert.equal(a.origin, "feed");
+  assert.equal(a.status, "active");
+  assert.equal(a.query, FEED_QUERY);
+  assert.equal(listTopics(db).filter((t) => t.origin === "feed").length, 1);
+});
+
+test("listDueTopics never returns the feed topic; the feed has its own refresh", () => {
+  const db = openDb(":memory:");
+  ensureFeedTopic(db, new Date("2026-11-26T00:00:00Z"));
+  activateQuery(db, "tema", new Date("2026-11-26T00:00:00Z"));
+  const due = listDueTopics(db, new Date("2026-11-28T00:00:00Z"));
+  assert.deepEqual(due.map((d) => d.topic.query), ["tema"]);
+});
+

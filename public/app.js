@@ -35,6 +35,7 @@ const SERVER_MESSAGES = [
   ["original path occupied", "Ya existe un archivo en la carpeta original"],
   ["topic exists", "Ese tema ya existe"],
   ["invalid query", "Escribe un tema válido"],
+  ["the home feed needs browser cookies (set them in Ajustes)", "hace falta leer las cookies del navegador (configúralo en Ajustes)"],
 ];
 
 function translateError(message) {
@@ -1631,11 +1632,18 @@ function removeSuggestionCard(card) {
 
 function renderSuggestionGroups(groups) {
   suggestedGroups.replaceChildren(...groups.map(({ topic, items }) => {
+    // The home feed group is the default "Para ti"; the rest are the owner's topics.
+    const isFeed = topic.origin === "feed";
+    const heading = isFeed ? "Para ti" : topic.query;
     const section = el("section", "suggestion-group");
-    section.setAttribute("aria-label", `Sugerencias para ${topic.query}`);
-    section.append(el("h3", "suggestion-heading", topic.query));
+    section.setAttribute("aria-label", isFeed ? "Sugerencias de tu inicio de YouTube" : `Sugerencias para ${topic.query}`);
+    section.append(el("h3", "suggestion-heading", heading));
     const grid = el("div", "suggestion-grid");
-    if (items.length === 0) {
+    if (items.length === 0 && isFeed && topic.lastError) {
+      grid.append(el("p", "group-empty", `No se pudo leer tu inicio de YouTube: ${translateError(topic.lastError)}`));
+    } else if (items.length === 0 && isFeed) {
+      grid.append(el("p", "group-empty", topic.lastSearchedAt ? "No hay más sugerencias de tu inicio por ahora." : "Leyendo tu inicio de YouTube…"));
+    } else if (items.length === 0) {
       // The scheduler may not have run for this topic yet.
       grid.append(el("p", "group-empty", "Buscando videos para este tema…"));
     } else {
