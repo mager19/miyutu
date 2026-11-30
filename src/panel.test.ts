@@ -559,6 +559,7 @@ test("settings form has the 'mark as watched on YouTube' switch wired to markWat
   assert.match(js, /getElementById\("set-mark-watched"\)\.checked = .*markWatched/);
   assert.match(js, /markWatched: document\.getElementById\("set-mark-watched"\)\.checked/);
 });
+
 test("Descargas cards offer a two-step Eliminar that deletes the file, except for saved videos", () => {
   const js = appJs();
   assert.match(js, /actions\.append\(\.\.\.deleteFileControls\(job\)\);/);
@@ -582,6 +583,14 @@ test("Sugeridos titles the home feed group Para ti and explains feed errors", ()
   assert.match(js, /const isFeed = topic\.origin === "feed";/);
   assert.match(js, /isFeed \? "Para ti" : topic\.query/);
   assert.match(js, /No se pudo leer tu inicio de YouTube/);
+});
+
+test("panel links a local SVG favicon that is served as image/svg+xml", async () => {
+  const html = readFileSync(join(import.meta.dirname, "..", "public", "index.html"), "utf8");
+  assert.match(html, /<link rel="icon" href="favicon\.svg" type="image\/svg\+xml">/);
+  const r = await makePanelApp().inject({ method: "GET", url: "/favicon.svg" });
+  assert.equal(r.statusCode, 200);
+  assert.match(String(r.headers["content-type"]), /image\/svg\+xml/);
 });
 
 test("Descargas hides downloads whose file is gone and shows the publish age", () => {
