@@ -65,7 +65,7 @@ test("searches never overlap: a seed waits for the in-flight pass to resolve", a
   release();
   await seeded;
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].at(-1), "ytsearch10:tema uno");
+  assert.equal(calls[1].at(-1), "https://www.youtube.com/results?search_query=tema%20uno");
 
   const t = getTopic(db, topic.id);
   assert.ok(t?.seededAt !== null);
@@ -111,7 +111,7 @@ test("a failing topic records last_error and the next topic is still searched", 
   const { topic: working } = activateQuery(db, "tema ok", LATER);
 
   const run: RunYtDlp = async (args, onLine) => {
-    if (args.at(-1) === "ytsearch10:tema falla") {
+    if (args.at(-1) === "https://www.youtube.com/results?search_query=tema%20falla") {
       return { code: 1, stderrTail: ["ERROR: boom"] };
     }
     onLine('MIYUTU_RESULT {"id":"vid2","title":"Otro","duration":300}');

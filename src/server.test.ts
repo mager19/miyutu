@@ -1762,6 +1762,7 @@ describe("topics and suggestions routes", () => {
         duration: 120,
         viewCount: 1000,
         url: "https://www.youtube.com/watch?v=s1",
+        publishedAt: "2026-11-03",
       },
       {
         videoId: "s2",
@@ -1771,6 +1772,7 @@ describe("topics and suggestions routes", () => {
         duration: 180,
         viewCount: 2000,
         url: "https://www.youtube.com/watch?v=s2",
+        publishedAt: null,
       },
     ];
     insertSuggestions(db, topicId, results, new Date("2026-11-23T00:00:00Z"));
@@ -1781,6 +1783,10 @@ describe("topics and suggestions routes", () => {
     assert.equal(groups.length, 1);
     assert.equal(groups[0].topic.id, topicId);
     assert.equal(groups[0].items.length, 2);
+    assert.deepEqual(groups[0].items.map((i: { videoId: string; publishedAt: string | null }) => [i.videoId, i.publishedAt]), [
+      ["s1", "2026-11-03"],
+      ["s2", null],
+    ]);
 
     const dismiss = await harness.app.inject({
       method: "POST",
