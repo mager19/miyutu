@@ -201,6 +201,17 @@
           <div id="watch-tags" class="tag-row"></div>
           <p id="watch-comment" class="saved-comment"></p>
         </div>
+        <div class="watch-details">
+          <section id="watch-chapters" hidden>
+            <h3>Capítulos</h3>
+            <ol id="watch-chapters-list"></ol>
+          </section>
+          <section id="watch-description" hidden>
+            <h3>Descripción</h3>
+            <div id="watch-description-text"></div>
+            <button type="button" id="watch-description-toggle" class="btn btn-quiet" aria-expanded="false" hidden>Mostrar más</button>
+          </section>
+        </div>
       </section>
 
       <section id="view-channels" class="view" hidden>
@@ -302,6 +313,7 @@
     </main>
   </div>
 
+  <script src="watch-text.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
