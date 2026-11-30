@@ -2,7 +2,7 @@ import assert from "node:assert";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, describe } from "node:test";
-import { createContext, runInContext } from "node:vm";
+import { createContext, runInContext, runInNewContext } from "node:vm";
 import { buildServer } from "./server.ts";
 import { openDb } from "./db.ts";
 
@@ -657,4 +657,31 @@ test("chapter highlight passes {start} objects to WatchText.currentChapterIndex"
   const js = appJs();
   assert.match(js, /watchChapterEntries\.push\(\{ start: chapter\.start \}\)/);
   assert.match(js, /currentChapterIndex\(watchChapterEntries,/);
+});
+
+test("suggestion cards put the publish age first, only when publishedAt is set", () => {
+  const js = appJs();
+  const card = js.match(/function suggestionCard[\s\S]*?\n}/);
+  assert.ok(card, "suggestionCard found");
+  const age = card[0].indexOf("if (item.publishedAt) parts.push(timeAgo(item.publishedAt));");
+  const channel = card[0].indexOf("if (item.channelTitle) parts.push(item.channelTitle);");
+  assert.ok(age >= 0, "age is pushed only when publishedAt is set");
+  assert.ok(channel >= 0 && age < channel, "age comes before the channel");
+});
+
+test("timeAgo has a years branch", () => {
+  const js = appJs();
+  assert.match(js, /hace 1 año/);
+  assert.match(js, /hace \$\{years\} años/);
+});
+
+test("timeAgo reports years from 12 months on", () => {
+  const src = appJs().match(/function timeAgo\(iso\) \{[\s\S]*?\n\}/);
+  assert.ok(src, "timeAgo found");
+  const timeAgo = runInNewContext(`${src[0]}; timeAgo`, { Date }) as (iso: string) => string;
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  assert.equal(timeAgo(daysAgo(400)), "hace 1 año");
+  assert.equal(timeAgo(daysAgo(800)), "hace 2 años");
+  assert.equal(timeAgo(daysAgo(45)), "hace 1 mes");
+  assert.equal(timeAgo(daysAgo(5)), "hace 5 d");
 });
